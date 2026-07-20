@@ -10,6 +10,18 @@
 
 gt_leaderboard.txt
 
+input
+
+# Crystal compiled binaries (no extension, sit next to solution.cr)
+[0-9][0-9]/solution
+[0-9][0-9]/solution_*
+!*.cr
+
+# Elixir (only appears if you slip and use a Mix project)
+_build/
+deps/
+*.beam
+
 target
 Cargo.lock
 shard.lock

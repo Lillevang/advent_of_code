@@ -1,19 +1,21 @@
-require "digest"
+require "digest/md5"
 
-input_data = File.read("./input").strip
+input = File.read("./input").strip
 
-def find_md5_hash(input : String, prefix : String)
-    i = 1
-    md5_hash_found = false
-    while(!md5_hash_found)
-        md5_hash_found = Digest::MD5.hexdigest("#{input}#{i}").starts_with?(prefix) ? true : false
-        i = i + 1 unless md5_hash_found
+def crack(secret : String, zeros : Int32, start = 1) : Int32
+    bytes = zeros // 2
+    nibble = zeros.odd?
+    i = start
+    loop do
+    	digest = Digest::MD5.digest("#{secret}#{i}")
+    	if digest[0, bytes].all?(&.zero?) && (!nibble || digest[bytes] < 0x10)
+    		return i
+    	end
+    	i += 1
     end
-    i
 end
 
-# Part 1
-p find_md5_hash(input_data, "00000")
-
-# Part 2
-p find_md5_hash(input_data, "000000")
+p1 = crack(input, 5)
+p2 = crack(input, 6, p1)
+puts p1
+puts p2
