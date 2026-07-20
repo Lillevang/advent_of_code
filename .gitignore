@@ -17,6 +17,9 @@ input
 [0-9][0-9]/solution_*
 !*.cr
 
+.envrc
+.direnv/
+
 # Elixir (only appears if you slip and use a Mix project)
 _build/
 deps/
