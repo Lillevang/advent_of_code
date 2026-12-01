@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import argparse
 import datetime as dt
+import getpass
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Optional, Tuple
 from urllib.request import Request, urlopen
@@ -27,6 +29,7 @@ LANG_MAP = {
     "rust": ("solution_template.rs", "main.rs"),
     "crystal": ("solution_template.cr", "solution.cr"),
     "ts": ("solution_template.ts", "solution.ts"),
+    "zig": ("solution_template.zig", "solution.zig"),
 }
 
 
@@ -45,8 +48,12 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
+    # The session cookie is a login credential: keep the file owner-only.
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(cfg, indent=2) + "\n")
+    os.chmod(CONFIG_FILE, 0o600)  # also tighten a file created by an older version
 
 
 # --- Date utilities -----------------------------------------------------------
@@ -129,8 +136,13 @@ def cmd_config(args: argparse.Namespace) -> None:
     cfg = load_config()
     changed = False
 
-    if args.session:
-        cfg["session"] = args.session
+    if args.session is not None:
+        # Bare `--session` prompts, keeping the token out of shell history.
+        token = args.session or getpass.getpass("AoC session cookie: ")
+        token = token.strip().removeprefix("session=")
+        if not token:
+            raise SystemExit("Empty session cookie; nothing saved.")
+        cfg["session"] = token
         changed = True
 
     if args.base_dir:
@@ -145,7 +157,10 @@ def cmd_config(args: argparse.Namespace) -> None:
         save_config(cfg)
         print(f"Saved config to {CONFIG_FILE}")
     else:
-        print(json.dumps(cfg, indent=2))
+        shown = dict(cfg)
+        if shown.get("session"):
+            shown["session"] = shown["session"][:4] + "…(hidden)"
+        print(json.dumps(shown, indent=2, ensure_ascii=False))
 
 
 def cmd_fetch(args: argparse.Namespace) -> None:
@@ -209,7 +224,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # config
     pc = sub.add_parser("config", help="Show or set configuration")
-    pc.add_argument("--session", help="Set AoC session cookie token")
+    pc.add_argument("--session", nargs="?", const="", metavar="TOKEN",
+                    help="Store AoC session cookie (omit TOKEN to be prompted)")
     pc.add_argument("--base-dir", help="Default base dir for scaffolds")
     pc.add_argument("--templates-dir", help="Default templates dir")
     pc.set_defaults(func=cmd_config)
@@ -245,7 +261,6 @@ def main():
 
 
 if __name__ == "__main__":
-    import sys
     try:
         main()
     except KeyboardInterrupt:
