@@ -1,0 +1,9 @@
+name: "02"
+version: 0.1.0
+
+dependencies:
+  collections:
+    path: ../../../../collections
+  # Only visualize.cr needs this; solution.cr builds without it.
+  vivant:
+    path: ../../../../vivant

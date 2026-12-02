@@ -1,4 +1,5 @@
-import sys, math
+import sys
+import math
 
 part = sys.argv[1]
 
@@ -10,5 +11,5 @@ with open("input", "r") as f:
     sorted_d = dict(
         sorted(counts.items(), key=lambda item: item[1], reverse=part == "1")
     )
-    vals = list(sorted_d.keys())[:3]
-    print(math.prod(vals))
+    nums = list(sorted_d.keys())[:3]
+    print(math.prod(nums))
