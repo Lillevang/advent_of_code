@@ -11,7 +11,7 @@
 gt_leaderboard.txt
 
 input
-input_small
+input_small*
 
 # Crystal compiled binaries (no extension, sit next to solution.cr)
 [0-9][0-9]/solution
