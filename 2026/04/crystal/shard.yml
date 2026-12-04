@@ -1,0 +1,10 @@
+name: "04"
+version: 0.1.0
+
+dependencies:
+  # Only solution_union_find.cr needs this.
+  collections:
+    path: ../../../../collections
+  # Only visualize.cr needs this.
+  vivant:
+    path: ../../../../vivant
