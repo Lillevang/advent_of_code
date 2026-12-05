@@ -1,0 +1,63 @@
+import std/int
+
+COLOURS = "roygbv"
+# Every colour at once: what an illegible position, or an instruction nothing has pinned down yet, may be.
+ANY  = 0b111111_u8
+TEST =         112
+
+# The colours a position of the barcode may be printed as, one bit per colour. A `?` is not a colour, so it may be
+# any of them.
+def allowed(colour : Char) : UInt8
+  bit = COLOURS.index(colour)
+  bit ? 1_u8 << bit : ANY
+end
+
+# Whether *period* instructions, repeated, can reproduce every legible colour of *barcode*. *instructions* is
+# scratch space; its first *period* elements are overwritten.
+#
+# Position i is printed by instruction i % period, so each instruction may only be a colour that all of its
+# positions allow. The period works as long as every instruction is left with at least one.
+def printable?(barcode : Array(UInt8), instructions : Array(UInt8), period : Int32) : Bool
+  (0...period).each { |slot| instructions[slot] = ANY }
+  barcode.each_with_index do |colours, position|
+    # An illegible position rules nothing out, and skipping it saves the division.
+    next if colours == ANY
+    slot = position % period
+    instructions[slot] &= colours
+    return false if instructions[slot] == 0
+  end
+  true
+end
+
+# The fewest instructions that print *barcode*. The whole barcode is always printable, so the search ends there.
+def fewest_instructions(barcode : String) : Int32
+  colours = [] of UInt8
+  barcode.each_char { |colour| colours << allowed(colour) }
+  # One buffer for every count tried, rather than a new array each time.
+  scratch = [ANY] * colours.size
+  (1..colours.size).each do |period|
+    return period if printable?(colours, scratch, period)
+  end
+  colours.size
+end
+
+def barcodes(input : String) : Array(String)
+  input.lines.map(&.strip).reject(&.empty?)
+end
+
+def part_one(input : String) : Int32
+  barcodes(input).sum { |barcode| fewest_instructions(barcode) }
+end
+
+# The newlines were never there: the document is one long barcode.
+def part_two(input : String) : Int32
+  fewest_instructions(barcodes(input).join)
+end
+
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" }
+input = File.read(paths.first? || "input")
+which = parts.first? || "both"
+
+puts part_one(input) unless which == "2"
+puts part_two(input) unless which == "1"

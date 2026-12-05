@@ -1,0 +1,32 @@
+# Uncomment what the day needs. `iyi.mod` beside this file already requires
+# the collections package.
+# import std/int  # `<<`, `<=>` and the rest on the sized integers
+# import std/text # `String#chars`
+# import github.com/lillevang/collections-iyi/grid/grid::{Grid, Point}
+# import github.com/lillevang/collections-iyi/grid/dense_grid::{DenseGrid}
+# import github.com/lillevang/collections-iyi/heap/priority_queue::{PriorityQueue}
+# import github.com/lillevang/collections-iyi/graph/weighted_graph::{WeightedGraph}
+# import github.com/lillevang/collections-iyi/graph/graph::{Graph}
+# import github.com/lillevang/collections-iyi/counter::{Counter}
+# import github.com/lillevang/collections-iyi/disjoint_set::{DisjointSet}
+
+def part_one(lines : Array(String)) : String
+  # TODO: implement
+  "part 1 not implemented (#{lines.size} lines)"
+end
+
+def part_two(lines : Array(String)) : String
+  # TODO: implement
+  "part 2 not implemented (#{lines.size} lines)"
+end
+
+# iyi run solution.iyi                  both parts on ./input
+# iyi run solution.iyi -- 1             part one only
+# iyi run solution.iyi -- input_small   another file, with or without a part
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" }
+lines = File.read(paths.first? || "input").lines
+which = parts.first? || "both"
+
+puts part_one(lines) unless which == "2"
+puts part_two(lines) unless which == "1"

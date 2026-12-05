@@ -4,6 +4,8 @@ import datetime as dt
 import getpass
 import json
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Optional, Tuple
@@ -30,7 +32,11 @@ LANG_MAP = {
     "crystal": ("solution_template.cr", "solution.cr"),
     "ts": ("solution_template.ts", "solution.ts"),
     "zig": ("solution_template.zig", "solution.zig"),
+    "iyi": ("solution_template.iyi", "solution.iyi"),
 }
+
+# iyi packages every iyi day folder requires, fetched with `iyi get`.
+IYI_PACKAGES = ["github.com/lillevang/collections-iyi"]
 
 
 # --- Config helpers -----------------------------------------------------------
@@ -114,6 +120,31 @@ def copy_template(templates_dir: Path, lang: str, target_dir: Path) -> Path:
     if not dst.exists():
         dst.write_text(src.read_text())
     return dst
+
+
+def setup_iyi_module(target_dir: Path, year: int, day: int) -> Optional[Path]:
+    """Give an iyi day folder its `iyi.mod`, requiring IYI_PACKAGES.
+
+    A folder that already has one is left alone. Returns the manifest's path,
+    or None when it could not be written (the reason is printed).
+    """
+    manifest = target_dir / "iyi.mod"
+    if manifest.exists():
+        return manifest
+    if shutil.which("iyi") is None:
+        print("iyi is not on PATH: skipped iyi.mod. Run `iyi init` and `iyi get` there yourself.")
+        return None
+
+    # The scaffold `iyi init` writes is named after the module; ours is solution.iyi.
+    name = f"aoc_{year}_{day:02d}"
+    steps = [["iyi", "init", name]] + [["iyi", "get", package] for package in IYI_PACKAGES]
+    for step in steps:
+        done = subprocess.run(step, cwd=target_dir, capture_output=True, text=True)
+        if done.returncode != 0:
+            print(f"`{' '.join(step)}` failed:\n{(done.stderr or done.stdout).strip()}")
+            return manifest if manifest.exists() else None
+    (target_dir / f"{name}.iyi").unlink(missing_ok=True)
+    return manifest
 
 
 def write_input(target_dir: Path, data: bytes) -> Path:
@@ -208,6 +239,9 @@ def cmd_new(args: argparse.Namespace) -> None:
     # Copy template
     spath = copy_template(templates_dir, lang, target_dir)
 
+    # iyi builds a folder as a module: it needs a manifest naming its packages
+    mpath = setup_iyi_module(target_dir, year, day) if lang == "iyi" else None
+
     # README with links
     rpath = write_readme(target_dir, year, day)
 
@@ -215,6 +249,8 @@ def cmd_new(args: argparse.Namespace) -> None:
     print(f" - input   → {ipath}")
     print(f" - solution→ {spath}")
     print(f" - readme  → {rpath}")
+    if mpath:
+        print(f" - module  → {mpath}")
 
 
 # --- CLI ---------------------------------------------------------------------
