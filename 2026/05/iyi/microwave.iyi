@@ -1,0 +1,118 @@
+module microwave
+
+import std/text
+
+# One button of the microwave: what pressing it does to the displayed value.
+pub abstract struct Button
+  abstract def press(value : Int64) : Int64
+
+  # The button as the puzzle writes it, without the brackets.
+  abstract def label : String
+end
+
+# `[A]`: writes A after the digits on the screen. A lone 0 is replaced.
+pub struct Append < Button
+  def label : String
+    @digits
+  end
+
+  def initialize(@digits : String)
+  end
+
+  def press(value : Int64) : Int64
+    value == 0 ? @digits.to_i64 : (value.to_s + @digits).to_i64
+  end
+end
+
+# `[*A]`
+pub struct Multiply < Button
+  def label : String
+    "*#{@factor}"
+  end
+
+  def initialize(@factor : Int64)
+  end
+
+  def press(value : Int64) : Int64
+    value * @factor
+  end
+end
+
+# `[/A]`, rounded down.
+pub struct Divide < Button
+  def label : String
+    "/#{@divisor}"
+  end
+
+  def initialize(@divisor : Int64)
+  end
+
+  def press(value : Int64) : Int64
+    value // @divisor
+  end
+end
+
+# `[A->B]`: every A on the screen becomes B.
+pub struct Replace < Button
+  def label : String
+    "#{@from}->#{@to}"
+  end
+
+  def initialize(@from : String, @to : String)
+  end
+
+  def press(value : Int64) : Int64
+    value.to_s.gsub(@from, @to).to_i64
+  end
+end
+
+# `[oct]`: the screen shows the value's octal digits, read as decimal.
+pub struct Octal < Button
+  def label : String
+    "oct"
+  end
+
+  def press(value : Int64) : Int64
+    shown = 0_i64
+    place = 1_i64
+    while value > 0
+      shown += (value % 8) * place
+      place *= 10
+      value //= 8
+    end
+    shown
+  end
+end
+
+# `[bksp]`: drops the last digit. A single digit leaves 0.
+pub struct Backspace < Button
+  def label : String
+    "bksp"
+  end
+
+  def press(value : Int64) : Int64
+    value // 10
+  end
+end
+
+pub def button(label : String) : Button
+  name = label.lchop('[').chomp(']')
+  if name == "oct"
+    Octal.new
+  elsif name == "bksp"
+    Backspace.new
+  elsif name.starts_with?('*')
+    Multiply.new(name.lchop('*').to_i64)
+  elsif name.starts_with?('/')
+    Divide.new(name.lchop('/').to_i64)
+  elsif name.includes?("->")
+    sides = name.split("->")
+    Replace.new(sides[0], sides[1])
+  else
+    Append.new(name)
+  end
+end
+
+pub def buttons(input : String) : Array(Button)
+  input.split.map { |label| button(label) }
+end

@@ -1,0 +1,176 @@
+# Renders part1.gif and/or part2.gif.
+#
+#     iyi run visualize.iyi                  both, from ./input
+#     iyi run visualize.iyi -- 1             part one only
+#     iyi run visualize.iyi -- input_small   another input, with or without a part
+import microwave::{Button, buttons}
+import github.com/lillevang/vivant-iyi/canvas::{Canvas}
+import github.com/lillevang/vivant-iyi/timeline::{Timeline, Frame}
+import github.com/lillevang/vivant-iyi/renderer::{render}
+
+BACKGROUND = "#111318"
+PANEL      = "#1c2027"
+KEY        = "#2a2f38"
+TEXT       = "#e6e8eb"
+MUTED      = "#7b818a"
+DONE       = "#3dd68c"
+PRESSED    = "#5eb0ef"
+FOUND      = "#3e7fb8"
+FRESH      = "#ffc53d"
+
+WIDTH  = 800
+HEIGHT = 450
+# The map of every number the screen can show: 100 to a row, 0 at the top left.
+MAP_X   =    375
+MAP_Y   =     20
+CELL    =      4
+PER_ROW =    100
+NUMBERS = 10_000
+# Steps shorter than this many seconds are drawn finished rather than mid-way.
+TOO_FAST = 0.5
+# How far through a slow step the screen changes from the old value to the new.
+CHANGE = 0.45
+
+# One press that showed a number for the first time: *button* (its index on
+# the keypad) pressed while the screen showed *from* gave *to*. *press* is how
+# many presses from 0 that took.
+struct Discovery
+  getter from : Int64
+  getter button : Int32
+  getter to : Int64
+  getter press : Int32
+
+  def initialize(@from : Int64, @button : Int32, @to : Int64, @press : Int32)
+  end
+end
+
+# The search of solution.iyi, keeping how each number was first reached.
+# Each round presses every button on the numbers that were new in the round
+# before. A press that would need more than *limit* is skipped (nil: no limit).
+def discoveries(buttons : Array(Button), presses : Int32?, limit : Int64?) : Array(Discovery)
+  seen = Set(Int64).new
+  seen.add(0_i64)
+  frontier = [0_i64]
+  found = [] of Discovery
+  round = 0
+  until frontier.empty? || (presses && round >= presses)
+    round += 1
+    fresh = [] of Int64
+    frontier.each do |value|
+      buttons.each_with_index do |button, index|
+        shown = button.press(value)
+        next if limit && shown > limit
+        next unless seen.add(shown)
+        fresh << shown
+        found << Discovery.new(value, index, shown, round)
+      end
+    end
+    frontier = fresh
+  end
+  found
+end
+
+# The microwave on the left, the map of numbers on the right: each step is
+# one press that shows a number the screen has not shown before.
+class Scene
+  getter timeline : Timeline
+
+  def initialize(@title : String, @buttons : Array(Button), @found : Array(Discovery), head : Int32, blur : Float64)
+    @timeline = Timeline.paced(@found.size, head: head, tail: 3, slow: 1.4, blur: blur, ramp: 0.75, lead_in: 1.5, hold: 4.0)
+    # A step this many back is still drawn as fresh, so the blur leaves a trail.
+    @trail = @found.size // 60 + 1
+  end
+
+  def draw(frame : Frame) : Canvas
+    current = @found[frame.step]
+    slow = @timeline.durations[frame.step] >= TOO_FAST
+    started = frame.position > 0.0
+    # Whether the step in progress has changed the screen yet.
+    changed = started && (!slow || frame.progress >= CHANGE)
+    done = frame.step + (changed ? 1 : 0)
+    finished = done == @found.size && frame.progress >= 1.0
+
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+    canvas.text(25, 38, @title, size: 15, fill: MUTED)
+    draw_screen(canvas, changed ? current.to : current.from)
+    draw_keypad(canvas, started && !finished ? current.button : -1)
+    draw_map(canvas, done, finished ? 0 : @trail)
+
+    if started
+      event = "press #{current.press}:  #{current.from} [#{@buttons[current.button].label}] → #{changed ? current.to.to_s : "?"}"
+      canvas.text(25, 380, event, size: 16, fill: TEXT)
+    else
+      canvas.text(25, 380, "the screen starts at 0", size: 16, fill: TEXT)
+    end
+    canvas.text(25, 410, "#{done + 1} numbers, sum #{sum(done)}", size: 16, fill: finished ? DONE : MUTED)
+    canvas
+  end
+
+  private def draw_screen(canvas : Canvas, value : Int64) : Nil
+    canvas.rect(25, 55, 325, 90, fill: "#0b0d10", stroke: KEY, stroke_width: 2, radius: 8)
+    canvas.text(332, 123, value.to_s, size: 60, fill: DONE, anchor: "end", weight: "bold")
+  end
+
+  # Three buttons to a row; *lit* is the one being pressed, or -1.
+  private def draw_keypad(canvas : Canvas, lit : Int32) : Nil
+    @buttons.each_with_index do |button, index|
+      x = 25 + (index % 3) * 110
+      y = 165 + (index // 3) * 58
+      pressed = index == lit
+      canvas.rect(x, y, 105, 48, fill: pressed ? PRESSED : KEY, radius: 6)
+      canvas.text(x + 52, y + 31, button.label, size: 18, fill: pressed ? BACKGROUND : TEXT, anchor: "middle", weight: "bold")
+    end
+  end
+
+  # Lights the cell of every number found in the first *done* steps, the
+  # last *trail* of them as fresh. Cells of one colour that sit side by side
+  # are drawn as one rectangle.
+  private def draw_map(canvas : Canvas, done : Int32, trail : Int32) : Nil
+    canvas.rect(MAP_X, MAP_Y, CELL * PER_ROW, CELL * PER_ROW, fill: PANEL)
+    canvas.text(MAP_X, HEIGHT - 12, "every number from 0 to 9999, a hundred to a row", size: 12, fill: MUTED)
+
+    # 0 nothing, 1 found, 2 found within the last few steps.
+    state = [0] * NUMBERS
+    state[0] = 1
+    (0...done).each do |step|
+      number = @found[step].to
+      state[number.to_i] = done - step <= trail ? 2 : 1 if number < NUMBERS
+    end
+
+    start = 0
+    (1..NUMBERS).each do |cell|
+      next if cell < NUMBERS && cell % PER_ROW != 0 && state[cell] == state[start]
+      if state[start] > 0
+        x = MAP_X + (start % PER_ROW) * CELL
+        y = MAP_Y + (start // PER_ROW) * CELL
+        canvas.rect(x, y, (cell - start) * CELL, CELL, fill: state[start] == 2 ? FRESH : FOUND)
+      end
+      start = cell
+    end
+  end
+
+  private def sum(done : Int32) : Int64
+    total = 0_i64
+    (0...done).each { |step| total += @found[step].to }
+    total
+  end
+end
+
+def animate(path : String, scene : Scene) : Nil
+  render(path, scene.timeline) { |frame| scene.draw(frame) }.or_panic
+  puts "wrote #{path}"
+end
+
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" }
+keypad = buttons(File.read(paths.first? || "input"))
+which = parts.first? || "both"
+
+unless which == "2"
+  found = discoveries(keypad, 3, nil)
+  animate("part1.gif", Scene.new("Part one: at most three presses", keypad, found, 5, 8.0))
+end
+unless which == "1"
+  found = discoveries(keypad, nil, 9_999_i64)
+  animate("part2.gif", Scene.new("Part two: any presses, four digits", keypad, found, 6, 10.0))
+end

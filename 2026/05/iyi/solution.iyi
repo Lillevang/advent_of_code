@@ -1,0 +1,50 @@
+import microwave::{Button, buttons}
+
+# The largest value the screen of part two can show: four digits.
+SCREEN_LIMIT = 9_999_i64
+
+# Every value the screen can show starting from 0, in at most *presses*. A press that would show more than *limit* does nothing (nil: the screen has no limit).
+# Each round presses every button on the values that were new in the round before; a value seen earlier would only lead where it already led. With a limit there are finitely many values, so the rounds run dry.
+def reachable(buttons : Array(Button), presses : Int32?, limit : Int64?) : Set(Int64)
+  seen = Set(Int64).new
+  seen.add(0_i64)
+  frontier = [0_i64]
+  round = 0
+  until frontier.empty? || (presses && round >= presses)
+    found = [] of Int64
+    frontier.each do |value|
+      buttons.each do |button|
+        shown = button.press(value)
+        next if limit && shown > limit
+        found << shown if seen.add(shown)
+      end
+    end
+    frontier = found
+    round += 1
+  end
+  seen
+end
+
+def sum(values : Set(Int64)) : Int64
+  total = 0_i64
+  values.each { |value| total += value }
+  total
+end
+
+def part_one(input : String) : Int64
+  sum(reachable(buttons(input), 3, nil))
+end
+
+def part_two(input : String) : Int64
+  sum(reachable(buttons(input), nil, SCREEN_LIMIT))
+end
+
+# iyi run solution.iyi                  both parts on ./input
+# iyi run solution.iyi -- 1             part one only
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" }
+input = File.read(paths.first? || "input")
+which = parts.first? || "both"
+
+puts part_one(input) unless which == "2"
+puts part_two(input) unless which == "1"
