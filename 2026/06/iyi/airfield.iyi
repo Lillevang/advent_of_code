@@ -1,0 +1,111 @@
+module airfield
+
+import std/text
+import github.com/lillevang/collections-iyi/graph/graph::{Graph}
+
+# The wires of the manual. A line `5-7,6,2` wires light 5 to lights 7, 6 and 2.
+pub def wiring(lines : Array(String)) : Graph(Int32)
+  graph = Graph(Int32).new
+  lines.each do |line|
+    next if line.empty?
+    light, others = line.split("-")
+    others.split(",").each { |other| graph.add_edge(light.to_i, other.to_i) }
+  end
+  graph
+end
+
+pub def lights(graph : Graph(Int32)) : Array(Int32)
+  graph.adjacency_list.keys.map { |node| node.value }
+end
+
+# How many wires lie between *start* and every light, by breadth-first search.
+pub def distances(graph : Graph(Int32), start : Int32) : Hash(Int32, Int32)
+  found = {start => 0}
+  frontier = [start]
+  until frontier.empty?
+    reached = [] of Int32
+    frontier.each do |light|
+      graph.neighbors(light).each do |node|
+        next if found.has_key?(node.value)
+        found[node.value] = found[light] + 1
+        reached << node.value
+      end
+    end
+    frontier = reached
+  end
+  found
+end
+
+# The four corners are the only lights with two wires.
+pub def corners(graph : Graph(Int32)) : Array(Int32)
+  lights(graph).select { |light| graph.neighbors(light).size == 2 }
+end
+
+# A light's place in the grid, or the offset between two places.
+pub struct Spot
+  getter x : Int32
+  getter y : Int32
+
+  def initialize(@x : Int32, @y : Int32)
+  end
+
+  def +(other : Spot) : Spot
+    Spot.new(x + other.x, y + other.y)
+  end
+
+  def -(other : Spot) : Spot
+    Spot.new(x - other.x, y - other.y)
+  end
+
+  def ==(other : Spot) : Bool
+    x == other.x && y == other.y
+  end
+
+  # One of the eight ways to flip and rotate: bit 0 swaps the axes, bits 1
+  # and 2 mirror them.
+  def turned(way : Int32) : Spot
+    spot = way & 1 == 1 ? Spot.new(y, x) : self
+    Spot.new(way & 2 == 2 ? -spot.x : spot.x, way & 4 == 4 ? -spot.y : spot.y)
+  end
+
+  def to_s : String
+    "#{x},#{y}"
+  end
+end
+
+# Lays the grid flat, with one corner at 0,0 and a neighbouring corner at the far end of the x axis. A light at x,y is x + y wires from the first corner
+# and (side - x) + y from the second, which gives x and y back.
+pub def unfolded(graph : Graph(Int32)) : Hash(Int32, Spot)
+  origin = corners(graph).first
+  from_origin = distances(graph, origin)
+  side = from_origin.values.max // 2
+  along = corners(graph).find { |corner| from_origin[corner] == side } || raise "no second corner"
+  from_along = distances(graph, along)
+  spots = {} of Int32 => Spot
+  lights(graph).each do |light|
+    a = from_origin[light]
+    b = from_along[light]
+    spots[light] = Spot.new((a - b + side) // 2, (a + b - side) // 2)
+  end
+  spots
+end
+
+# Which of the eight ways to flip and rotate the flat grid lets every light in *anchors* lie where it should, once the grid is moved. Nil when none does.
+pub def orientation(spots : Hash(Int32, Spot), anchors : Hash(Int32, Spot)) : Int32?
+  first = anchors.keys.first
+  (0...8).to_a.find do |way|
+    shift = anchors[first] - spots[first].turned(way)
+    anchors.all? { |light, spot| spots[light].turned(way) + shift == spot }
+  end
+end
+
+# The flat grid, flipped, rotated and moved so that the anchors fit.
+pub def oriented(spots : Hash(Int32, Spot), anchors : Hash(Int32, Spot)) : Hash(Int32, Spot)?
+  way = orientation(spots, anchors)
+  return nil unless way
+  first = anchors.keys.first
+  shift = anchors[first] - spots[first].turned(way)
+  placed = {} of Int32 => Spot
+  spots.each { |light, spot| placed[light] = spot.turned(way) + shift }
+  placed
+end

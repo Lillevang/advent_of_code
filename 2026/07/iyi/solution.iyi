@@ -1,0 +1,21 @@
+import hat::{Note}
+
+def part_one(lines : Array(String)) : String
+  Note.new(lines).locate("SHOVEL")
+end
+
+# No line says where X is; it only turns up in where other locations are.
+def part_two(lines : Array(String)) : String
+  Note.new(lines).locate("X")
+end
+
+# iyi run solution.iyi                  both parts on ./input
+# iyi run solution.iyi -- 1             part one only
+# iyi run solution.iyi -- input_small   another file, with or without a part
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" }
+lines = File.read(paths.first? || "input").lines
+which = parts.first? || "both"
+
+puts part_one(lines) unless which == "2"
+puts part_two(lines) unless which == "1"

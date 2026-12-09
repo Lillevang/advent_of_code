@@ -1,0 +1,28 @@
+import mainboard::{Mainboard}
+
+def part_one(lines : Array(String)) : Int64
+  Mainboard.parse(lines).repair.print_time
+end
+
+def part_two(lines : Array(String)) : Int64
+  Mainboard.parse(lines).complete.print_time
+end
+
+# iyi run solution.iyi                  both parts on ./input
+# iyi run solution.iyi -- 1             part one only
+# iyi run solution.iyi -- input_small   another file, with or without a part
+# iyi run solution.iyi -- show          the repaired boards as well
+show = Program.args.includes?("show")
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" || arg == "show" }
+lines = File.read(paths.first? || "input").lines
+which = parts.first? || "both"
+
+unless which == "2"
+  puts Mainboard.parse(lines).repair.to_s if show
+  puts part_one(lines)
+end
+unless which == "1"
+  puts Mainboard.parse(lines).complete.to_s if show
+  puts part_two(lines)
+end

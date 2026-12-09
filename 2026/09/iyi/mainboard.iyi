@@ -1,0 +1,248 @@
+module mainboard
+
+import std/int
+import github.com/lillevang/collections-iyi/grid/dense_grid::{DenseGrid}
+import github.com/lillevang/collections-iyi/disjoint_set::{DisjointSet}
+
+# The four sides of a tile, clockwise from the top, as steps `{row, col}`. The side facing back is two further on.
+pub SIDES = [{-1, 0}, {0, 1}, {1, 0}, {0, -1}]
+
+UP    = 1
+RIGHT = 2
+DOWN  = 4
+LEFT  = 8
+
+# A trace: its character, the sides it connects to (one bit per side) and its base print time.
+struct Shape
+  getter char : Char
+  getter links : Int32
+  getter time : Int64
+
+  def initialize(@char : Char, @links : Int32, @time : Int64)
+  end
+end
+
+SHAPES = [
+  Shape.new('|', UP | DOWN, 2_i64),
+  Shape.new('-', LEFT | RIGHT, 3_i64),
+  Shape.new('F', DOWN | RIGHT, 5_i64),
+  Shape.new('7', DOWN | LEFT, 7_i64),
+  Shape.new('L', UP | RIGHT, 11_i64),
+  Shape.new('J', UP | LEFT, 13_i64),
+]
+
+# A set of shapes is an Int32 with one bit per entry of SHAPES.
+ANY  = (1 << SHAPES.size) - 1
+pub NONE = 0
+
+# For each side, the shapes that connect to it.
+pub LINKING = [UP, RIGHT, DOWN, LEFT].map do |side|
+  set = NONE
+  SHAPES.each_with_index do |shape, index|
+    set |= 1 << index if shape.links & side != 0
+  end
+  set
+end
+
+# The mainboard as a grid of the shapes each tile can still be: one shape for a known trace, all six for a damaged one, none for an obstruction.
+pub class Mainboard
+  getter options : DenseGrid(Int32)
+
+  def initialize(@options : DenseGrid(Int32))
+  end
+
+  def self.parse(lines : Array(String)) : Mainboard
+    rows = lines.reject { |line| line.empty? }
+    options = DenseGrid(Int32).new(rows.size, rows.first.size, NONE)
+    rows.each_with_index do |line, row|
+      col = 0
+      line.each_char do |char|
+        options[row, col] = read(char)
+        col += 1
+      end
+    end
+    Mainboard.new(options)
+  end
+
+  def self.read(char : Char) : Int32
+    return ANY if char == '.'
+    SHAPES.each_with_index do |shape, index|
+      return 1 << index if shape.char == char
+    end
+    NONE
+  end
+
+  # Part one: deduces as much as the neighbours tell.
+  def repair : Mainboard
+    raise "no shape fits somewhere" unless settle(tiles)
+    self
+  end
+
+  # Part two: the one way to fill in every trace so that they all form a single closed loop.
+  #
+  # Ruling out the connections that would close a loop too early settles most of the board. Where it leaves a choice, a tile is tried as each of
+  # its shapes on a copy of the board until one works out.
+  def complete : Mainboard
+    solve(tiles) || raise "no single loop fits this board"
+  end
+
+  protected def solve(pending : Array(Tuple(Int32, Int32))) : Mainboard | Nil
+    return nil unless settle_as_loop(pending)
+    tile = undecided
+    return self unless tile
+
+    row, col = tile
+    SHAPES.size.times do |index|
+      next if options[row, col] & (1 << index) == 0
+      trial = copy
+      trial.options[row, col] = 1 << index
+      if done = trial.solve(trial.around(row, col) << tile)
+        return done
+      end
+    end
+    nil
+  end
+
+  # Looks at the *pending* tiles, and at the neighbours of every tile whose shapes shrink, since those may now learn something too, until nothing
+  # changes. False when a tile is left with no shape.
+  def settle(pending : Array(Tuple(Int32, Int32))) : Bool
+    until pending.empty?
+      row, col = pending.pop
+      before = options[row, col]
+      after = narrow(row, col)
+      next if after == before
+      return false if after == NONE
+      options[row, col] = after
+      around(row, col).each { |near| pending << near }
+    end
+    true
+  end
+
+  # The shapes of the tile that its neighbours allow. Towards a neighbour whose every shape reaches back the tile must connect; towards one with
+  # no shape reaching back (an obstruction and the edge of the board among them) it cannot.
+  def narrow(row : Int32, col : Int32) : Int32
+    set = options[row, col]
+    SIDES.each_with_index do |step, side|
+      theirs = shapes_at(row + step[0], col + step[1])
+      reaching = theirs & LINKING[(side + 2) % 4]
+      if reaching == NONE
+        set &= ANY ^ LINKING[side]
+      elsif reaching == theirs
+        set &= LINKING[side]
+      end
+    end
+    set
+  end
+
+  # `settle`, taking turns with `cut_early_loops` until neither finds more.
+  def settle_as_loop(pending : Array(Tuple(Int32, Int32))) : Bool
+    until pending.empty?
+      return false unless settle(pending)
+      found = cut_early_loops
+      return false unless found
+      pending = found
+    end
+    true
+  end
+
+  # Joins the tiles along the connections that are certain into strands. An open connection between the two ends of one strand would close a loop
+  # that leaves other tiles out, so it is ruled out, unless the strand already holds every tile. Answers the tiles this changed, or nil when a
+  # loop that leaves tiles out is already closed.
+  def cut_early_loops : Array(Tuple(Int32, Int32)) | Nil
+    strands = DisjointSet(Int32).new
+    open = [] of Tuple(Int32, Int32, Int32)
+    closed = false
+
+    options.each_with_coords do |set, row, col|
+      next if set == NONE
+      strands.add(row * options.cols + col)
+      [1, 2].each do |side| # right and down: each connection once
+        linking = set & LINKING[side]
+        next if linking == NONE
+        near = (row + SIDES[side][0]) * options.cols + col + SIDES[side][1]
+        if linking != set
+          open << {row, col, side}
+        elsif !strands.union(row * options.cols + col, near)
+          closed = true
+        end
+      end
+    end
+    return nil if closed && strands.count > 1
+
+    changed = [] of Tuple(Int32, Int32)
+    return changed if strands.count == 1
+    open.each do |row, col, side|
+      near = {row + SIDES[side][0], col + SIDES[side][1]}
+      next unless strands.connected?(row * options.cols + col, near[0] * options.cols + near[1])
+      options[row, col] &= ANY ^ LINKING[side]
+      return nil if options[row, col] == NONE
+      changed << {row, col} << near
+    end
+    changed
+  end
+
+  # The time to print every trace that is down to one shape.
+  def print_time : Int64
+    total = 0_i64
+    options.each_with_coords do |set, row, col|
+      if shape = known(set)
+        total += shape.time * (1 + row + 1000 * col)
+      end
+    end
+    total
+  end
+
+  def to_s : String
+    (0...options.rows).map do |row|
+      (0...options.cols).map do |col|
+        set = options[row, col]
+        shape = known(set)
+        shape ? shape.char : (set == NONE ? '#' : '.')
+      end.join
+    end.join("\n")
+  end
+
+  protected def copy : Mainboard
+    board = Mainboard.new(DenseGrid(Int32).new(options.rows, options.cols, NONE))
+    options.each_with_coords { |set, row, col| board.options[row, col] = set }
+    board
+  end
+
+  # Every position on the board.
+  private def tiles : Array(Tuple(Int32, Int32))
+    all = [] of Tuple(Int32, Int32)
+    options.each_with_coords { |_set, row, col| all << {row, col} }
+    all
+  end
+
+  # The positions next to this one that are on the board.
+  protected def around(row : Int32, col : Int32) : Array(Tuple(Int32, Int32))
+    SIDES.map { |step| {row + step[0], col + step[1]} }
+      .select { |near| options.in_bounds?(near[0], near[1]) }
+  end
+
+  # A tile that can still be several shapes, one with the fewest, or nil when every tile is settled.
+  private def undecided : Tuple(Int32, Int32) | Nil
+    best = nil
+    fewest = SHAPES.size + 1
+    options.each_with_coords do |set, row, col|
+      if set.popcount > 1 && set.popcount < fewest
+        best = {row, col}
+        fewest = set.popcount
+      end
+    end
+    best
+  end
+
+  private def shapes_at(row : Int32, col : Int32) : Int32
+    options.in_bounds?(row, col) ? options[row, col] : NONE
+  end
+
+  # The shape of a set that holds exactly one.
+  private def known(set : Int32) : Shape | Nil
+    SHAPES.each_with_index do |shape, index|
+      return shape if set == 1 << index
+    end
+    nil
+  end
+end

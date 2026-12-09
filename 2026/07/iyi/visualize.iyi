@@ -1,0 +1,295 @@
+# Renders part1.gif and/or part2.gif.
+#
+#     iyi run visualize.iyi        both, from ./input
+#     iyi run visualize.iyi -- 1   part one only
+import std/enumerable
+import std/float
+import std/math::{Math}
+import std/text
+import hat::{Note}
+import github.com/lillevang/vivant-iyi/canvas::{Canvas}
+import github.com/lillevang/vivant-iyi/timeline::{Timeline, Frame}
+import github.com/lillevang/vivant-iyi/renderer::{render}
+
+BACKGROUND = "#111318"
+WIRE       = "#2f3540"
+TEXT       = "#e6e8eb"
+MUTED      = "#7b818a"
+DONE       = "#3dd68c"
+PLACED     = "#3e7fb8"
+NEW        = "#ffc53d"
+
+WIDTH  = 800
+HEIGHT = 450
+# The map is fitted into this box.
+MAP_X      =  30
+MAP_Y      =  30
+MAP_WIDTH  = 430
+MAP_HEIGHT = 390
+PANEL      = 490
+
+# One line of the note: its text, and the locations it mentions, the one it is about first.
+struct Line
+  getter text : String
+  getter names : Array(String)
+
+  def initialize(@text : String)
+    words = @text.split(' ')
+    @names = if words[2] == "at"
+               [words[0]]
+             elsif words[2] == "between"
+               [words[0], words[3], words[5]]
+             else
+               [words[0], words[4]]
+             end
+  end
+
+  # The two locations to draw a line between, if any: the ends of a "between", or both locations of a "from".
+  def ends : Array(String)
+    names.size == 3 ? [names[1], names[2]] : names
+  end
+end
+
+# Turns the coordinates of the note into pixels, so that *spots* fill the box.
+class Map
+  @left : Float64
+  @top : Float64
+  @scale : Float64
+  @pad_x : Float64
+  @pad_y : Float64
+
+  def initialize(spots : Array(Tuple(Float64, Float64)))
+    xs = spots.map { |spot| spot[0] }
+    ys = spots.map { |spot| spot[1] }
+    @left = xs.min
+    @top = ys.min
+    wide = Math.max(xs.max - @left, 1.0)
+    high = Math.max(ys.max - @top, 1.0)
+    @scale = Math.min(MAP_WIDTH / wide, MAP_HEIGHT / high)
+    @pad_x = (MAP_WIDTH - wide * @scale) / 2
+    @pad_y = (MAP_HEIGHT - high * @scale) / 2
+  end
+
+  def pixel(spot : Tuple(Float64, Float64)) : Tuple(Float64, Float64)
+    {MAP_X + @pad_x + (spot[0] - @left) * @scale, MAP_Y + @pad_y + (spot[1] - @top) * @scale}
+  end
+end
+
+# Where every location is that the whole note pins down.
+def placed(lines : Array(Line)) : Hash(String, Tuple(Float64, Float64))
+  note = Note.new(lines.map { |line| line.text })
+  spots = {} of String => Tuple(Float64, Float64)
+  lines.each do |line|
+    line.names.each do |name|
+      next if spots.has_key?(name)
+      if place = note.found(name)
+        spots[name] = {place.x.to_f, place.y.to_f}
+      end
+    end
+  end
+  spots
+end
+
+def draw_wanted(canvas : Canvas, at : Tuple(Float64, Float64), name : String) : Nil
+  canvas.circle(at[0], at[1], 13, stroke: DONE, stroke_width: 2)
+  canvas.circle(at[0], at[1], 5, fill: DONE)
+  canvas.text(at[0] + 18, at[1] + 5, name, size: 14, fill: DONE, weight: "bold")
+end
+
+# Part one: follow the instructions back from the SHOVEL, then place each location as soon as the ones its line needs are on the map.
+class Follow
+  getter timeline : Timeline
+
+  @steps : Array(Line)
+  @pixels : Hash(String, Tuple(Float64, Float64))
+  @answer : String
+
+  def initialize(lines : Array(Line), wanted : String)
+    # Which line gives each location: a line can, once every other location on it is known.
+    gives = {} of String => Line
+    loop do
+      found = {} of String => Line
+      lines.each do |line|
+        missing = line.names.reject { |name| gives.has_key?(name) }.uniq
+        found[missing[0]] = line if missing.size == 1 && !found.has_key?(missing[0])
+      end
+      break if found.empty?
+      found.each { |name, line| gives[name] = line }
+    end
+
+    @steps = [] of Line
+    seen = Set(String).new
+    visit(wanted, gives, seen)
+
+    spots = placed(lines)
+    map = Map.new(@steps.map { |line| spots[line.names[0]] })
+    @pixels = {} of String => Tuple(Float64, Float64)
+    @steps.each { |line| @pixels[line.names[0]] = map.pixel(spots[line.names[0]]) }
+    @answer = Note.new(lines.map { |line| line.text }).locate(wanted)
+    @timeline = Timeline.paced(@steps.size, head: 8, tail: 5, slow: 0.7, blur: 9.0, lead_in: 1.5, hold: 4.0)
+  end
+
+  # Lists the lines *name* needs before the line for *name* itself.
+  private def visit(name : String, gives : Hash(String, Line), seen : Set(String)) : Nil
+    return unless seen.add(name)
+    line = gives[name]? || raise "nothing says where #{name} is"
+    line.names.each { |other| visit(other, gives, seen) }
+    @steps << line
+  end
+
+  def draw(frame : Frame) : Canvas
+    shown = frame.position > 0.0 ? frame.step + 1 : 0
+    finished = shown == @steps.size
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+
+    shown.times do |at|
+      ends = @steps[at].ends
+      next if ends.size < 2
+      current = at == shown - 1 && !finished
+      a = @pixels[ends[0]]
+      b = @pixels[ends[1]]
+      canvas.line(a[0], a[1], b[0], b[1], stroke: current ? NEW : WIRE, stroke_width: current ? 1.6 : 1)
+    end
+    shown.times do |at|
+      spot = @pixels[@steps[at].names[0]]
+      canvas.circle(spot[0], spot[1], 2.6, fill: PLACED)
+    end
+
+    canvas.text(PANEL, 50, "Part one: back from the shovel", size: 15, fill: MUTED)
+    canvas.text(PANEL, 110, "a location is placed once the", size: 15, fill: TEXT)
+    canvas.text(PANEL, 132, "ones its line needs are", size: 15, fill: TEXT)
+    canvas.text(PANEL, 200, "#{shown} of #{@steps.size}", size: 34, fill: NEW, weight: "bold")
+    canvas.text(PANEL, 228, "locations placed", size: 15, fill: MUTED)
+
+    if finished
+      draw_wanted(canvas, @pixels[@steps.last.names[0]], @steps.last.names[0])
+      canvas.text(PANEL, 300, "the shovel is at", size: 15, fill: TEXT)
+      canvas.text(PANEL, 345, @answer, size: 34, fill: DONE, weight: "bold")
+    elsif shown > 0
+      line = @steps[shown - 1]
+      spot = @pixels[line.names[0]]
+      canvas.circle(spot[0], spot[1], 5, fill: NEW)
+      canvas.text(spot[0] + 9, spot[1] - 7, line.names[0], size: 12, fill: NEW, weight: "bold")
+      canvas.text(PANEL, 300, line.text, size: 13, fill: NEW)
+    end
+    canvas
+  end
+end
+
+# Part two: no line says where X is, so the note is read from top to bottom as equations.
+# A location lands on the map with the line that leaves it only one place to be.
+class Reading
+  getter timeline : Timeline
+
+  @lines : Array(Line)
+  @names : Array(String)
+  @landed : Hash(String, Int32)
+  @pixels : Hash(String, Tuple(Float64, Float64))
+  @links : Array(Tuple(String, String, Int32))
+  @counts : Array(Int32)
+  @wanted : String
+  @answer : String
+
+  def initialize(@lines : Array(Line), @wanted : String)
+    # Only the locations tied to X, through any chain of lines, are drawn.
+    tied = Set(String).new
+    tied.add(@wanted)
+    loop do
+      before = tied.size
+      @lines.each do |line|
+        line.names.each { |name| tied.add(name) } if line.names.any? { |name| tied.includes?(name) }
+      end
+      break if tied.size == before
+    end
+
+    spots = placed(@lines)
+    @names = spots.keys.select { |name| tied.includes?(name) }
+    map = Map.new(@names.map { |name| spots[name] })
+    @pixels = {} of String => Tuple(Float64, Float64)
+    @names.each { |name| @pixels[name] = map.pixel(spots[name]) }
+
+    # The line each location lands with.
+    @landed = {} of String => Int32
+    @counts = [] of Int32
+    note = Note.new
+    @lines.each_with_index do |line, at|
+      note.read(line.text)
+      @names.each do |name|
+        @landed[name] = at if !@landed.has_key?(name) && note.found(name)
+      end
+      @counts << @landed.size
+    end
+
+    # A line is drawn once the locations at its ends have landed.
+    @links = [] of Tuple(String, String, Int32)
+    @lines.each do |line|
+      ends = line.ends
+      next unless ends.size == 2 && @landed.has_key?(ends[0]) && @landed.has_key?(ends[1])
+      @links << {ends[0], ends[1], Math.max(@landed[ends[0]], @landed[ends[1]])}
+    end
+
+    @answer = note.locate(@wanted)
+    # Lines that land nothing fly by; the more a line lands, the longer it stays.
+    durations = @lines.map_with_index do |line, at|
+      new = @counts[at] - (at == 0 ? 0 : @counts[at - 1])
+      new == 0 ? 0.012 : Math.min(0.1 + new * 0.012, 0.6)
+    end
+    @timeline = Timeline.new(durations, lead_in: 1.5, hold: 5.0)
+  end
+
+  def draw(frame : Frame) : Canvas
+    read = frame.position > 0.0 ? frame.step + 1 : 0
+    current = read - 1
+    finished = read == @lines.size && frame.progress >= 1.0
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+
+    @links.each do |link|
+      next if link[2] > current
+      a = @pixels[link[0]]
+      b = @pixels[link[1]]
+      canvas.line(a[0], a[1], b[0], b[1], stroke: WIRE, stroke_width: 0.8)
+    end
+    @names.each do |name|
+      next if @landed[name] > current
+      spot = @pixels[name]
+      if @landed[name] == current && !finished
+        canvas.circle(spot[0], spot[1], 4, fill: NEW)
+      else
+        canvas.circle(spot[0], spot[1], 2.2, fill: PLACED)
+      end
+    end
+
+    canvas.text(PANEL, 50, "Part two: no line says where X is", size: 15, fill: MUTED)
+    canvas.text(PANEL, 110, "a location lands when the lines", size: 15, fill: TEXT)
+    canvas.text(PANEL, 132, "read so far leave it one place", size: 15, fill: TEXT)
+
+    canvas.text(PANEL, 190, "line #{read} of #{@lines.size}", size: 15, fill: MUTED)
+    canvas.rect(PANEL, 202, 270, 6, fill: WIRE, radius: 3)
+    canvas.rect(PANEL, 202, 270.0 * read / @lines.size, 6, fill: NEW, radius: 3) if read > 0
+    canvas.text(PANEL, 234, @lines[current].text, size: 13, fill: NEW) if read > 0 && !finished
+
+    count = read > 0 ? @counts[current] : 0
+    canvas.text(PANEL, 290, "#{count} of #{@names.size} landed", size: 15, fill: TEXT)
+
+    if @landed[@wanted] <= current
+      draw_wanted(canvas, @pixels[@wanted], @wanted)
+      canvas.text(PANEL, 345, "X is at", size: 15, fill: TEXT)
+      canvas.text(PANEL, 390, @answer, size: 34, fill: DONE, weight: "bold")
+    end
+    canvas
+  end
+end
+
+which = Program.args.find { |arg| arg == "1" || arg == "2" } || "both"
+lines = File.read("input").lines.reject { |line| line.empty? }.map { |line| Line.new(line) }
+
+unless which == "2"
+  follow = Follow.new(lines, "SHOVEL")
+  render("part1.gif", follow.timeline) { |frame| follow.draw(frame) }.or_panic
+  puts "wrote part1.gif"
+end
+unless which == "1"
+  reading = Reading.new(lines, "X")
+  render("part2.gif", reading.timeline, fps: 15) { |frame| reading.draw(frame) }.or_panic
+  puts "wrote part2.gif"
+end

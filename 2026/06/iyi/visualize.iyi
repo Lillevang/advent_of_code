@@ -1,0 +1,257 @@
+# Renders part1.gif and/or part2.gif.
+#
+#     iyi run visualize.iyi        both, from ./input
+#     iyi run visualize.iyi -- 1   part one only
+import std/float
+import airfield::{Spot, wiring, lights, distances, corners, unfolded, orientation, oriented}
+import github.com/lillevang/collections-iyi/graph/graph::{Graph}
+import github.com/lillevang/vivant-iyi/canvas::{Canvas}
+import github.com/lillevang/vivant-iyi/timeline::{Timeline, Frame}
+import github.com/lillevang/vivant-iyi/renderer::{render}
+import github.com/lillevang/vivant-iyi/ease::{lerp, ease, phase}
+
+BACKGROUND = "#111318"
+WIRE       = "#2a2f38"
+LIGHT      = "#4a515c"
+TEXT       = "#e6e8eb"
+MUTED      = "#7b818a"
+DONE       = "#3dd68c"
+REACHED    = "#3e7fb8"
+FRONT      = "#ffc53d"
+CROSSING   = "#ff8b3e"
+ANCHOR_COLOURS = ["#ffc53d", "#ff6b9d", "#5eb0ef"]
+
+WIDTH  = 800
+HEIGHT = 450
+# The grid is drawn with its first light here and CELL pixels between lights.
+GRID_X = 45
+GRID_Y = 32
+PANEL  = 490
+
+ANCHORS = {1 => Spot.new(47, 30), 2 => Spot.new(29, 59), 3 => Spot.new(56, 35)}
+WANTED  = 2026
+
+def pixel(origin : Int32, cell : Float64, at : Float64) : Float64
+  origin + at * cell
+end
+
+# Part one: a wave leaves each corner, one wire at a time. Only the middle
+# light is reached by all four waves in the same step.
+class Waves
+  getter timeline : Timeline
+
+  @from_corners : Array(Hash(Int32, Int32))
+  @spots : Hash(Int32, Spot)
+  @ids : Array(Int32)
+  @side : Int32
+  @cell : Float64
+
+  def initialize(graph : Graph(Int32))
+    @spots = unfolded(graph)
+    @ids = lights(graph)
+    @from_corners = corners(graph).map { |corner| distances(graph, corner) }
+    @side = @from_corners.first.values.max // 2
+    @cell = 400.0 / @side
+    @timeline = Timeline.even(@side, 0.32, lead_in: 1.5, hold: 4.0)
+  end
+
+  def draw(frame : Frame) : Canvas
+    # The waves stand on the corners before the first step.
+    reach = frame.position > 0.0 ? frame.step + 1 : 0
+    finished = reach == @side
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+    draw_wires(canvas)
+
+    middle = -1
+    @ids.each do |light|
+      fronts = @from_corners.count { |from| from[light] == reach }
+      passed = @from_corners.any? { |from| from[light] < reach }
+      spot = @spots[light]
+      x = pixel(GRID_X, @cell, spot.x.to_f)
+      y = pixel(GRID_Y, @cell, spot.y.to_f)
+      if fronts == 4
+        middle = light
+        canvas.circle(x, y, 13, stroke: DONE, stroke_width: 2)
+        canvas.circle(x, y, 5, fill: DONE)
+      elsif fronts >= 2
+        canvas.circle(x, y, 4.5, fill: CROSSING)
+      elsif fronts == 1
+        canvas.circle(x, y, 3.5, fill: FRONT)
+      else
+        canvas.circle(x, y, 2.2, fill: passed ? REACHED : LIGHT)
+      end
+    end
+
+    canvas.text(PANEL, 50, "Part one: the middle light", size: 15, fill: MUTED)
+    canvas.text(PANEL, 110, "a wave leaves each corner,", size: 15, fill: TEXT)
+    canvas.text(PANEL, 132, "one wire at a time", size: 15, fill: TEXT)
+    canvas.text(PANEL, 200, "#{reach} wires", size: 34, fill: FRONT, weight: "bold")
+    canvas.text(PANEL, 228, "from a corner", size: 15, fill: MUTED)
+    if finished && middle >= 0
+      canvas.text(PANEL, 300, "all four waves meet", size: 15, fill: TEXT)
+      canvas.text(PANEL, 345, "light #{middle}", size: 34, fill: DONE, weight: "bold")
+    else
+      canvas.circle(PANEL + 6, 295, 4.5, fill: CROSSING)
+      canvas.text(PANEL + 20, 300, "two waves on one light", size: 13, fill: MUTED)
+    end
+    canvas
+  end
+
+  private def draw_wires(canvas : Canvas) : Nil
+    far = @side * @cell
+    (0..@side).each do |line|
+      at = line * @cell
+      canvas.line(GRID_X, GRID_Y + at, GRID_X + far, GRID_Y + at, stroke: WIRE)
+      canvas.line(GRID_X + at, GRID_Y, GRID_X + at, GRID_Y + far, stroke: WIRE)
+    end
+  end
+end
+
+# One move of part two: every light goes from where it was to *places*.
+struct Move
+  getter caption : String
+  getter places : Array(Tuple(Float64, Float64))
+
+  def initialize(@caption : String, @places : Array(Tuple(Float64, Float64)))
+  end
+end
+
+# Part two: the tangle is laid flat, then flipped until lights 1, 2 and 3
+# sit on the coordinates the manual gives them.
+class Untangle
+  getter timeline : Timeline
+
+  @ids : Array(Int32)
+  @index : Hash(Int32, Int32)
+  @wires : Array(Tuple(Int32, Int32))
+  @start : Array(Tuple(Float64, Float64))
+  @moves : Array(Move)
+  @corner : Spot
+  @answer : Spot
+  @side : Int32
+  @cell : Float64
+
+  def initialize(graph : Graph(Int32))
+    @ids = lights(graph).sorted
+    @index = {} of Int32 => Int32
+    @ids.each_with_index { |light, at| @index[light] = at }
+    @wires = [] of Tuple(Int32, Int32)
+    @ids.each do |light|
+      graph.neighbors(light).each do |node|
+        @wires << {@index[light], @index[node.value]} if light < node.value
+      end
+    end
+
+    flat = unfolded(graph)
+    @side = flat.values.map { |spot| spot.x }.max
+    @cell = 400.0 / @side
+    way = orientation(flat, ANCHORS) || raise "the anchors fit no orientation"
+    placed = oriented(flat, ANCHORS) || raise "the anchors fit no orientation"
+    @corner = Spot.new(placed.values.map { |spot| spot.x }.min, placed.values.map { |spot| spot.y }.min)
+    @answer = placed[WANTED]
+
+    # Tangled: the lights in the order of their IDs, row after row.
+    per_row = @side + 1
+    @start = @ids.map_with_index { |light, at| {(at % per_row).to_f, (at // per_row).to_f} }
+
+    # Each flip is done in place, about the middle of the grid.
+    @moves = [] of Move
+    places = @ids.map { |light| {flat[light].x.to_f, flat[light].y.to_f} }
+    @moves << Move.new("lay the grid flat", places)
+    if way & 1 == 1
+      places = places.map { |place| {place[1], place[0]} }
+      @moves << Move.new("flip across the diagonal", places)
+    end
+    if way & 2 == 2
+      places = places.map { |place| {@side - place[0], place[1]} }
+      @moves << Move.new("mirror left to right", places)
+    end
+    if way & 4 == 4
+      places = places.map { |place| {place[0], @side - place[1]} }
+      @moves << Move.new("mirror top to bottom", places)
+    end
+    @moves << Move.new("find light #{WANTED}", places)
+
+    durations = @moves.map_with_index { |move, at| at == 0 ? 4.0 : 2.6 }
+    @timeline = Timeline.new(durations, lead_in: 2.0, hold: 5.0)
+  end
+
+  def draw(frame : Frame) : Canvas
+    started = frame.position > 0.0
+    move = @moves[frame.step]
+    before = frame.step == 0 ? @start : @moves[frame.step - 1].places
+    # A move takes the first 70% of its step, then rests.
+    t = started ? ease(phase(frame.progress, 0.0, 0.7)) : 0.0
+    last = frame.step == @moves.size - 1
+    in_place = last || (frame.step == @moves.size - 2 && t >= 1.0)
+    found = last && frame.progress > 0.25
+
+    xs = [] of Float64
+    ys = [] of Float64
+    before.each_with_index do |place, at|
+      xs << pixel(GRID_X, @cell, lerp(place[0], move.places[at][0], t))
+      ys << pixel(GRID_Y, @cell, lerp(place[1], move.places[at][1], t))
+    end
+
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+    draw_axes(canvas)
+    @wires.each { |wire| canvas.line(xs[wire[0]], ys[wire[0]], xs[wire[1]], ys[wire[1]], stroke: WIRE, stroke_width: 0.7) }
+    xs.each_with_index { |x, at| canvas.circle(x, ys[at], 1.8, fill: LIGHT) }
+
+    canvas.text(PANEL, 50, "Part two: which way round?", size: 15, fill: MUTED)
+    canvas.text(PANEL, 100, started ? move.caption : "the tangled lights, by ID", size: 17, fill: TEXT, weight: "bold")
+
+    ANCHORS.keys.each_with_index do |light, at|
+      colour = ANCHOR_COLOURS[at]
+      want = ANCHORS[light]
+      # Where the manual wants this light: a ring on the grid.
+      ring_x = pixel(GRID_X, @cell, (want.x - @corner.x).to_f)
+      ring_y = pixel(GRID_Y, @cell, (want.y - @corner.y).to_f)
+      canvas.circle(ring_x, ring_y, 9, stroke: colour, stroke_width: 2)
+      x = xs[@index[light]]
+      y = ys[@index[light]]
+      canvas.circle(x, y, 5, fill: colour)
+      canvas.text(x + 9, y - 7, light.to_s, size: 13, fill: colour, weight: "bold")
+
+      row = 160 + at * 34
+      canvas.circle(PANEL + 7, row - 5, 6, fill: colour)
+      canvas.text(PANEL + 24, row, "light #{light} goes at #{want}", size: 15, fill: in_place ? DONE : TEXT)
+    end
+
+    if found
+      x = xs[@index[WANTED]]
+      y = ys[@index[WANTED]]
+      canvas.circle(x, y, 13, stroke: DONE, stroke_width: 2)
+      canvas.circle(x, y, 5, fill: DONE)
+      canvas.line(GRID_X - 6, y, x - 13, y, stroke: DONE, stroke_width: 1, opacity: 0.6)
+      canvas.line(x, GRID_Y - 6, x, y - 13, stroke: DONE, stroke_width: 1, opacity: 0.6)
+      canvas.text(PANEL, 320, "light #{WANTED} is at", size: 15, fill: TEXT)
+      canvas.text(PANEL, 365, @answer.to_s, size: 34, fill: DONE, weight: "bold")
+    end
+    canvas
+  end
+
+  # The coordinates of the first and last column and row.
+  private def draw_axes(canvas : Canvas) : Nil
+    far = @side * @cell
+    canvas.text(GRID_X, GRID_Y - 14, "x #{@corner.x}", size: 12, fill: MUTED)
+    canvas.text(GRID_X + far, GRID_Y - 14, (@corner.x + @side).to_s, size: 12, fill: MUTED, anchor: "end")
+    canvas.text(GRID_X - 12, GRID_Y + 4, @corner.y.to_s, size: 12, fill: MUTED, anchor: "end")
+    canvas.text(GRID_X - 12, GRID_Y + far + 4, (@corner.y + @side).to_s, size: 12, fill: MUTED, anchor: "end")
+    canvas.text(GRID_X - 12, GRID_Y + 22, "y", size: 12, fill: MUTED, anchor: "end")
+  end
+end
+
+which = Program.args.find { |arg| arg == "1" || arg == "2" } || "both"
+graph = wiring(File.read("input").lines)
+
+unless which == "2"
+  waves = Waves.new(graph)
+  render("part1.gif", waves.timeline) { |frame| waves.draw(frame) }.or_panic
+  puts "wrote part1.gif"
+end
+unless which == "1"
+  untangle = Untangle.new(graph)
+  render("part2.gif", untangle.timeline, fps: 15) { |frame| untangle.draw(frame) }.or_panic
+  puts "wrote part2.gif"
+end

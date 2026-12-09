@@ -1,0 +1,37 @@
+import airfield::{Spot, wiring, lights, distances, corners, unfolded, oriented}
+
+# The middle of a square grid is the only light equally far from all four
+# corners: the same distance to the two top corners puts it in the middle
+# column, the same distance to the two left corners in the middle row.
+def part_one(lines : Array(String)) : Int32
+  graph = wiring(lines)
+  from_corners = corners(graph).map { |corner| distances(graph, corner) }
+  middle = lights(graph).find do |light|
+    from_corners.all? { |from| from[light] == from_corners.first[light] }
+  end
+  middle || raise "no light is equally far from the corners"
+end
+
+ANCHORS       = {1 => Spot.new(47, 30), 2 => Spot.new(29, 59), 3 => Spot.new(56, 35)}
+SMALL_ANCHORS = {1 => Spot.new(11, 20), 2 => Spot.new(10, 22), 3 => Spot.new(12, 20)}
+
+def locate(lines : Array(String), anchors : Hash(Int32, Spot), light : Int32) : String
+  placed = oriented(unfolded(wiring(lines)), anchors) || raise "the anchors fit no orientation"
+  placed[light].to_s
+end
+
+# The sample has nine lights and its own anchors; it asks for light 7.
+def part_two(lines : Array(String)) : String
+  lines.size < 10 ? locate(lines, SMALL_ANCHORS, 7) : locate(lines, ANCHORS, 2026)
+end
+
+# iyi run solution.iyi                  both parts on ./input
+# iyi run solution.iyi -- 1             part one only
+# iyi run solution.iyi -- input_small   another file, with or without a part
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" }
+lines = File.read(paths.first? || "input").lines
+which = parts.first? || "both"
+
+puts part_one(lines) unless which == "2"
+puts part_two(lines) unless which == "1"

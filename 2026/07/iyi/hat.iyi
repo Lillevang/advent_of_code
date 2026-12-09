@@ -1,0 +1,101 @@
+module hat
+
+import std/text
+import fractions::{Fraction}
+
+ZERO = Fraction.new(0_i64)
+ONE  = Fraction.new(1_i64)
+HALF = Fraction.new(1_i64, 2_i64)
+
+# One line of the note in the hat, as an equation: so many times each location, added up, comes to the spot *x*,*y*.
+pub struct Equation
+  getter times : Hash(String, Fraction)
+  getter x : Fraction
+  getter y : Fraction
+
+  def initialize(@times : Hash(String, Fraction), @x : Fraction, @y : Fraction)
+  end
+
+  # A location on its own, coming to *spot* (`123,456` or `-2,+8`).
+  def self.of(name : String, spot : String = "0,0") : Equation
+    x, y = spot.split(',')
+    Equation.new({name => ONE}, Fraction.new(x.lchop('+').to_i64), Fraction.new(y.lchop('+').to_i64))
+  end
+
+  # This equation with *factor* times *other* taken away from both sides. A location that cancels out is dropped.
+  def minus(other : Equation, factor : Fraction = ONE) : Equation
+    left = {} of String => Fraction
+    times.each { |name, count| left[name] = count }
+    other.times.each do |name, count|
+      rest = (left[name]? || ZERO) - count * factor
+      if rest.zero?
+        left.delete(name)
+      else
+        left[name] = rest
+      end
+    end
+    Equation.new(left, x - other.x * factor, y - other.y * factor)
+  end
+
+  # Both sides divided by *divisor*.
+  def over(divisor : Fraction) : Equation
+    NOTHING.minus(self, ZERO - ONE / divisor)
+  end
+
+  def spot : String
+    "#{x},#{y}"
+  end
+end
+
+# No locations, coming to 0,0.
+NOTHING = Equation.new(Hash(String, Fraction).new, ZERO, ZERO)
+
+pub def equation(line : String) : Equation
+  words = line.split(' ')
+  if words[2] == "at"
+    Equation.of(words[0], words[3])
+  elsif words[2] == "between"
+    Equation.of(words[0]).minus(Equation.of(words[3]), HALF).minus(Equation.of(words[5]), HALF)
+  else
+    Equation.of(words[0], words[2]).minus(Equation.of(words[4]))
+  end
+end
+
+# The note, worked through by elimination. Each line is rewritten until it holds one location (*solved*, by that location's name) in terms of
+# locations no earlier line could pin down.
+pub class Note
+  @solved = {} of String => Equation
+
+  def initialize(lines : Array(String) = [] of String)
+    lines.each { |line| read(line) }
+  end
+
+  # Takes in one more line of the note.
+  def read(line : String) : Nil
+    return if line.empty?
+    rest = reduced(equation(line))
+    return if rest.times.empty?
+    name = rest.times.keys.first
+    @solved[name] = rest.over(rest.times[name])
+  end
+
+  # Takes every solved location out of *equation*.
+  def reduced(equation : Equation) : Equation
+    while name = equation.times.keys.find { |name| @solved.has_key?(name) }
+      equation = equation.minus(@solved[name], equation.times[name])
+    end
+    equation
+  end
+
+  # Where *name* is, as an equation with no locations left in it; nil while the lines read so far leave it open. Starting from "*name* = 0,0" and
+  # taking out everything the note says leaves "nothing = minus where it is".
+  def found(name : String) : Equation?
+    rest = reduced(Equation.of(name))
+    rest.times.empty? ? NOTHING.minus(rest) : nil
+  end
+
+  def locate(name : String) : String
+    place = found(name) || raise "the note does not say where #{name} is"
+    place.spot
+  end
+end

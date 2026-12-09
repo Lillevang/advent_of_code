@@ -1,0 +1,241 @@
+# Renders part1.gif and/or part2.gif.
+#
+#     iyi run visualize.iyi        both, from ./input
+#     iyi run visualize.iyi -- 1   part one only
+import std/enumerable
+import std/float
+import std/math::{Math}
+import std/text
+import password::{Recipe}
+import github.com/lillevang/vivant-iyi/canvas::{Canvas}
+import github.com/lillevang/vivant-iyi/timeline::{Timeline, Frame}
+import github.com/lillevang/vivant-iyi/renderer::{render}
+
+BACKGROUND = "#111318"
+WIRE       = "#2f3540"
+TEXT       = "#e6e8eb"
+MUTED      = "#7b818a"
+DONE       = "#3dd68c"
+PLACED     = "#3e7fb8"
+NEW        = "#ffc53d"
+
+WIDTH  = 800
+HEIGHT = 450
+SHIFT  = 100_000_000_000_000_i64
+
+# 1234567 as "1,234,567".
+def grouped(number : Int64) : String
+  digits = number.to_s
+  parts = [] of String
+  while digits.size > 3
+    parts << digits[digits.size - 3, 3]
+    digits = digits[0, digits.size - 3]
+  end
+  parts << digits
+  parts.reversed.join(",")
+end
+
+# Part one: the string itself, wrapped over the screen, growing step by step
+# until it covers the password.
+class Growing
+  getter timeline : Timeline
+
+  COLUMNS =   68
+  LEFT    = 30.0
+  TOP     = 78.0
+  CELL    = 10.9
+  ROW     = 15.0
+
+  @recipe : Recipe
+  @letters : Array(Char)
+  @steps : Int32
+  @first : Int32
+  @last : Int32
+
+  def initialize(@recipe : Recipe)
+    @first = (@recipe.start - 1).to_i
+    @last = @first + @recipe.length.to_i - 1
+    @steps = @recipe.step_writing(@last.to_i64).to_i
+    total = @recipe.seed.size + @steps * (@steps + 1) // 2
+    @letters = (0...total).map { |at| @recipe.letter(at.to_i64) }
+    @timeline = Timeline.paced(@steps, head: 7, tail: 3, slow: 1.4, blur: 9.0, lead_in: 1.5, hold: 5.0)
+  end
+
+  private def cell(at : Int32) : Tuple(Float64, Float64)
+    {LEFT + (at % COLUMNS) * CELL, TOP + (at // COLUMNS) * ROW}
+  end
+
+  private def mark(canvas : Canvas, at : Int32, fill : String, opacity : Float64) : Nil
+    x, y = cell(at)
+    canvas.rect(x, y, CELL - 1, ROW - 1, fill: fill, radius: 2, opacity: opacity)
+  end
+
+  def draw(frame : Frame) : Canvas
+    step = frame.step + 1
+    before = @recipe.seed.size + step * (step - 1) // 2
+    copied = (frame.progress * step).ceil.to_i
+    finished = step == @steps && frame.progress >= 1.0
+    shown = before + copied
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+
+    # Where the password will be.
+    (@first..@last).each do |at|
+      x, y = cell(at)
+      canvas.rect(x, y, CELL - 1, ROW - 1, stroke: finished ? DONE : MUTED, stroke_width: 1, radius: 2)
+    end
+
+    unless finished
+      (step - 1..2 * step - 2).each { |at| mark(canvas, at, PLACED, 0.55) }
+      copied.times { |k| mark(canvas, before + k, NEW, 0.9) }
+      mark(canvas, 2 * step - 1 - copied, PLACED, 1.0) if copied > 0
+    end
+
+    shown.times do |at|
+      x, y = cell(at)
+      new = !finished && at >= before
+      wanted = finished && at >= @first && at <= @last
+      fill = new ? BACKGROUND : (wanted ? DONE : (at < @recipe.seed.size ? TEXT : MUTED))
+      canvas.text(x + (CELL - 1) / 2, y + 11, @letters[at].to_s, size: 12, fill: fill, anchor: "middle",
+        weight: (new || wanted) ? "bold" : nil)
+    end
+
+    canvas.text(LEFT, 36, "Part one: grow the string until it holds the password", size: 15, fill: MUTED)
+    if finished
+      canvas.text(LEFT, 60, "letters #{grouped(@recipe.start)} to #{grouped(@last.to_i64 + 1)} are the password", size: 15, fill: TEXT)
+      canvas.text(LEFT, 432, @recipe.password, size: 24, fill: DONE, weight: "bold")
+    else
+      canvas.text(LEFT, 60, "step #{step}: the #{step} letters from letter #{step} go on the end, backwards", size: 15, fill: TEXT)
+      canvas.text(LEFT, 432, "#{grouped(shown.to_i64)} letters", size: 24, fill: NEW, weight: "bold")
+      canvas.text(WIDTH - LEFT, 432, "the password starts at letter #{grouped(@recipe.start)}", size: 15, fill: MUTED, anchor: "end")
+    end
+    canvas
+  end
+end
+
+# One hop back: the letter at *from* is a copy of the one at *to*, made by *step*.
+struct Hop
+  getter slot : Int32
+  getter from : Int64
+  getter to : Int64
+  getter step : Int64
+
+  def initialize(@slot : Int32, @from : Int64, @to : Int64, @step : Int64)
+  end
+end
+
+# Part two: the string is far too long to grow, but each letter is a copy of
+# an earlier one. Every letter of the password is followed back to the seed.
+class Tracing
+  getter timeline : Timeline
+
+  LEFT   =  40.0
+  RIGHT  = 760.0
+  AXIS   = 250.0
+  POWERS =    15
+  BOX    =  26.0
+
+  @recipe : Recipe
+  @hops : Array(Hop)
+  @ends : Array(Int32)
+
+  def initialize(@recipe : Recipe)
+    @hops = [] of Hop
+    # The seed letter each letter of the password turns out to be.
+    @ends = [] of Int32
+    @recipe.length.to_i.times do |slot|
+      index = @recipe.start - 1 + slot
+      while index >= @recipe.seed.size
+        source = @recipe.source(index)
+        @hops << Hop.new(slot, index, source, @recipe.step_writing(index))
+        index = source
+      end
+      @ends << index.to_i
+    end
+    # The first letter is followed slowly, the rest ever faster.
+    durations = @hops.map { |hop| hop.slot == 0 ? 1.3 : (hop.slot == 1 ? 0.5 : 0.14) }
+    @timeline = Timeline.new(durations, lead_in: 1.5, hold: 5.0)
+  end
+
+  # Letters are counted from 1 on the axis, which is logarithmic.
+  private def x(index : Int64) : Float64
+    LEFT + Math.log10(index.to_f64 + 1) / POWERS * (RIGHT - LEFT)
+  end
+
+  private def arc(canvas : Canvas, hop : Hop, upto : Float64, stroke : String) : Nil
+    from = x(hop.from)
+    to = x(hop.to)
+    height = Math.min((from - to) * 0.45, 150.0) + 12
+    pieces = 32
+    reach = (upto * pieces).round.to_i
+    reach.times do |piece|
+      a = piece.to_f / pieces
+      b = (piece + 1).to_f / pieces
+      canvas.line(from + (to - from) * a, AXIS - height * 4 * a * (1 - a),
+        from + (to - from) * b, AXIS - height * 4 * b * (1 - b), stroke: stroke, stroke_width: 2)
+    end
+    t = reach.to_f / pieces
+    canvas.circle(from + (to - from) * t, AXIS - height * 4 * t * (1 - t), 4, fill: stroke)
+  end
+
+  private def boxes(canvas : Canvas, y : Float64, label : String, letters : Array(String), lit : Int32?, color : String) : Nil
+    canvas.text(LEFT, y + 18, label, size: 15, fill: MUTED)
+    letters.each_with_index do |letter, at|
+      left = LEFT + 100 + at * (BOX + 4)
+      on = lit == at
+      canvas.rect(left, y, BOX, BOX, fill: on ? NEW : "none", stroke: WIRE, stroke_width: 1, radius: 3)
+      canvas.text(left + BOX / 2, y + 19, letter, size: 16, fill: on ? BACKGROUND : color, anchor: "middle", weight: "bold")
+    end
+  end
+
+  def draw(frame : Frame) : Canvas
+    hop = @hops[frame.step]
+    finished = frame.step == @hops.size - 1 && frame.progress >= 1.0
+    # A hop is drawn in the first part of its time and then rests.
+    drawn = Math.min(frame.progress / 0.6, 1.0)
+    landed = drawn >= 1.0 && hop.to < @recipe.seed.size
+    solved = hop.slot + (landed ? 1 : 0)
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+
+    canvas.text(LEFT, 36, "Part two: the password is 100,000,000,000,000 letters further on", size: 15, fill: MUTED)
+
+    canvas.line(LEFT, AXIS, RIGHT, AXIS, stroke: WIRE, stroke_width: 2)
+    {0 => "letter 1", 3 => "thousand", 6 => "million", 9 => "billion", 12 => "trillion"}.each do |power, name|
+      at = LEFT + power.to_f / POWERS * (RIGHT - LEFT)
+      canvas.line(at, AXIS - 4, at, AXIS + 4, stroke: MUTED, stroke_width: 1)
+      canvas.text(at, AXIS + 20, name, size: 12, fill: MUTED, anchor: "middle")
+    end
+    goal = x(@recipe.start - 1)
+    canvas.line(goal, AXIS - 8, goal, AXIS + 8, stroke: DONE, stroke_width: 2)
+
+    if finished
+      @hops.each { |last| arc(canvas, last, 1.0, PLACED) if last.slot == hop.slot }
+      canvas.text(LEFT, 60, "every letter of it is a copy of a copy of ... a letter of the seed", size: 15, fill: TEXT)
+    else
+      (0...frame.step).each do |earlier|
+        arc(canvas, @hops[earlier], 1.0, PLACED) if @hops[earlier].slot == hop.slot
+      end
+      arc(canvas, hop, drawn, NEW)
+      canvas.text(LEFT, 60, "letter #{grouped(hop.from + 1)} was put there by step #{grouped(hop.step)},", size: 15, fill: TEXT)
+      canvas.text(LEFT, 82, "as a copy of letter #{grouped(hop.to + 1)}", size: 15, fill: NEW)
+    end
+
+    boxes(canvas, 310.0, "seed", @recipe.seed.chars.map { |char| char.to_s }, landed && !finished ? hop.to.to_i : nil, TEXT)
+    password = @ends.map_with_index { |seed_at, slot| slot < solved ? @recipe.seed[seed_at].to_s : "" }
+    boxes(canvas, 370.0, "password", password, landed && !finished ? hop.slot : nil, DONE)
+    canvas
+  end
+end
+
+which = Program.args.find { |arg| arg == "1" || arg == "2" } || "both"
+recipe = Recipe.parse(File.read("input").lines)
+
+unless which == "2"
+  growing = Growing.new(recipe)
+  render("part1.gif", growing.timeline, fps: 15) { |frame| growing.draw(frame) }.or_panic
+  puts "wrote part1.gif"
+end
+unless which == "1"
+  tracing = Tracing.new(recipe.later(SHIFT))
+  render("part2.gif", tracing.timeline, fps: 20) { |frame| tracing.draw(frame) }.or_panic
+  puts "wrote part2.gif"
+end

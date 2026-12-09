@@ -1,0 +1,50 @@
+module fractions
+
+# An exact fraction, kept in lowest terms with the sign on top.
+pub struct Fraction
+  getter top : Int64
+  getter bottom : Int64
+
+  def initialize(top : Int64, bottom : Int64 = 1_i64)
+    raise "a fraction cannot be over zero" if bottom == 0
+    shared = Fraction.gcd(top, bottom)
+    shared = -shared if (shared < 0) != (bottom < 0)
+    @top = top // shared
+    @bottom = bottom // shared
+  end
+
+  def self.gcd(a : Int64, b : Int64) : Int64
+    until b == 0
+      a, b = b, a % b
+    end
+    a
+  end
+
+  def +(other : Fraction) : Fraction
+    Fraction.new(top * other.bottom + other.top * bottom, bottom * other.bottom)
+  end
+
+  def -(other : Fraction) : Fraction
+    Fraction.new(top * other.bottom - other.top * bottom, bottom * other.bottom)
+  end
+
+  def *(other : Fraction) : Fraction
+    Fraction.new(top * other.top, bottom * other.bottom)
+  end
+
+  def /(other : Fraction) : Fraction
+    Fraction.new(top * other.bottom, bottom * other.top)
+  end
+
+  def zero? : Bool
+    top == 0
+  end
+
+  def to_f : Float64
+    top.to_f / bottom.to_f
+  end
+
+  def to_s : String
+    bottom == 1 ? top.to_s : "#{top}/#{bottom}"
+  end
+end

@@ -1,0 +1,428 @@
+# Renders part1.gif and/or part2.gif.
+#
+#     iyi run visualize.iyi        both, from ./input
+#     iyi run visualize.iyi -- 1   part one only
+import std/float
+import std/int
+import std/math::{Math}
+import mainboard::{Mainboard, SIDES, LINKING, NONE}
+import github.com/lillevang/collections-iyi/disjoint_set::{DisjointSet}
+import github.com/lillevang/vivant-iyi/canvas::{Canvas}
+import github.com/lillevang/vivant-iyi/timeline::{Timeline, Frame}
+import github.com/lillevang/vivant-iyi/renderer::{render}
+import github.com/lillevang/vivant-iyi/ease::{ease, zoom, phase}
+
+BACKGROUND = "#111318"
+WIRE       = "#39404d"
+BLOCK      = "#252a33"
+TEXT       = "#e6e8eb"
+MUTED      = "#7b818a"
+DONE       = "#3dd68c"
+PLACED     = "#3e7fb8"
+NEW        = "#ffc53d"
+CUT        = "#ff5d5d"
+
+WIDTH  = 800
+HEIGHT = 450
+
+# Where the board is drawn on the frame.
+LEFT = 40.0
+TOP  = 80.0
+WIDE = 720.0
+HIGH = 324.0
+
+# The film opens and ends on the whole board. In between it stays on the top
+# right corner: the last COLS columns of the first ROWS rows.
+ROWS = 27
+COLS = 60
+
+# What a tile knows about one of its sides.
+CLOSED   = 0
+POSSIBLE = 1
+CERTAIN  = 2
+
+def side_of(set : Int32, side : Int32) : Int32
+  linking = set & LINKING[side]
+  linking == NONE ? CLOSED : (linking == set ? CERTAIN : POSSIBLE)
+end
+
+# 1234567 as "1,234,567".
+def grouped(number : Int64) : String
+  digits = number.to_s
+  parts = [] of String
+  while digits.size > 3
+    parts << digits[digits.size - 3, 3]
+    digits = digits[0, digits.size - 3]
+  end
+  parts << digits
+  parts.reversed.join(",")
+end
+
+def counted(number : Int32, one : String, many : String) : String
+  "#{grouped(number.to_i64)} #{number == 1 ? one : many}"
+end
+
+# The shapes of every tile, row by row.
+def snapshot(board : Mainboard) : Array(Int32)
+  all = [] of Int32
+  board.options.each_with_coords { |set, _row, _col| all << set }
+  all
+end
+
+# Lets every tile look at its neighbours once, all at the same moment.
+# Answers how many learned something. Repeating this until none does ends
+# where `Mainboard#settle` ends; it only takes the tiles in another order.
+def round(board : Mainboard) : Int32
+  changes = [] of Tuple(Int32, Int32, Int32)
+  board.options.each_with_coords do |set, row, col|
+    after = board.narrow(row, col)
+    changes << {row, col, after} if after != set
+  end
+  changes.each { |row, col, after| board.options[row, col] = after }
+  changes.size
+end
+
+# The tiles joined along their certain connections.
+def strands(board : Mainboard) : DisjointSet(Int32)
+  joined = DisjointSet(Int32).new
+  cols = board.options.cols
+  board.options.each_with_coords do |set, row, col|
+    next if set == NONE
+    joined.add(row * cols + col)
+    [1, 2].each do |side|
+      next unless side_of(set, side) == CERTAIN
+      joined.union(row * cols + col, (row + SIDES[side][0]) * cols + col + SIDES[side][1])
+    end
+  end
+  joined
+end
+
+# One step of the film: a round of looking at the neighbours, or (*cut*) the
+# ruling out of the connections that would close a loop too early.
+class Step
+  getter cut : Bool
+  getter before : Array(Int32)
+  getter after : Array(Int32)
+  # How many tiles, or connections for a cut, it changed on the whole board.
+  getter changed : Int32
+  getter known : Int32
+  getter time : Int64
+  getter strands : Int32
+  # For a cut, the tiles of the strands it keeps from closing.
+  getter lit : Hash(Int32, Bool)
+
+  def initialize(@cut : Bool, @before : Array(Int32), board : Mainboard, @changed : Int32,
+                 @lit : Hash(Int32, Bool) = Hash(Int32, Bool).new)
+    @after = snapshot(board)
+    @known = @after.count { |set| set.popcount == 1 }
+    @time = board.print_time
+    @strands = strands(board).count
+  end
+end
+
+alias Segment = Tuple(Float64, Float64, Float64, Float64)
+alias View = Tuple(Float64, Float64, Float64, Float64)
+
+# The board, drawn tile by tile in its own units: a tile is one wide. A side
+# a tile certainly connects to is a line to that side, a side it may still
+# connect to a faint stub, and a side it cannot connect to is left empty.
+class Picture
+  # The views of the whole board and of its corner, as `{x, y, width, height}`.
+  getter whole : View
+  getter corner : View
+
+  @given : Array(Bool)
+  @rows : Int32
+  @cols : Int32
+
+  def initialize(start : Array(Int32), @rows : Int32, @cols : Int32)
+    @given = start.map { |set| set.popcount == 1 }
+    shape = WIDE / HIGH
+    tall = @rows + 2.0
+    @whole = {@cols / 2.0 - tall * shape / 2, -1.0, tall * shape, tall}
+    @corner = {@cols - COLS + 0.0, -0.5, COLS + 0.5, (COLS + 0.5) / shape}
+  end
+
+  # The snapshot index of every tile in the corner.
+  def each_corner_tile(& : Int32 -> _) : Nil
+    ROWS.times do |row|
+      COLS.times { |col| yield row * @cols + @cols - COLS + col }
+    end
+  end
+
+  def changes_corner?(step : Step) : Bool
+    found = false
+    each_corner_tile { |at| found = true if step.before[at] != step.after[at] }
+    found
+  end
+
+  # The tiles of the corner that share a strand with a connection cut there
+  # between *before* and *after*. *joined* holds the strands of *before*.
+  def kept_open(before : Array(Int32), after : Array(Int32), joined : DisjointSet(Int32)) : Hash(Int32, Bool)
+    ends = [] of Int32
+    each_corner_tile { |at| ends << at if before[at] != after[at] }
+    lit = Hash(Int32, Bool).new
+    each_corner_tile do |at|
+      next if before[at] == NONE
+      lit[at] = true if ends.any? { |tile| joined.connected?(at, tile) }
+    end
+    lit
+  end
+
+  # The tiles inside *view* as `{snapshot index, x, y}` of their centre.
+  private def each_tile(view : View, & : Int32, Float64, Float64 -> _) : Nil
+    top = Math.max(view[1].floor.to_i, 0)
+    bottom = Math.min((view[1] + view[3]).ceil.to_i, @rows)
+    left = Math.max(view[0].floor.to_i, 0)
+    right = Math.min((view[0] + view[2]).ceil.to_i, @cols)
+    (top...bottom).each do |row|
+      (left...right).each { |col| yield row * @cols + col, col + 0.5, row + 0.5 }
+    end
+  end
+
+  # Draws what *view* shows of *now*. Lines that *earlier* did not have yet
+  # are new, as are the tiles in *lit*; *done* draws every line as finished.
+  def draw(canvas : Canvas, view : View, now : Array(Int32), earlier : Array(Int32),
+           lit : Hash(Int32, Bool), done : Bool) : Nil
+    # Pixels to a tile. Far out, lines are kept from getting too thin to see.
+    scale = HIGH / view[3]
+    thick = Math.max(0.22, 1.1 / scale)
+    stubs = [] of Segment
+    given = [] of Segment
+    placed = [] of Segment
+    new = [] of Segment
+    finished = [] of Segment
+
+    canvas.viewport(LEFT, TOP, WIDE, HIGH, view: view) do
+      canvas.rect(-0.3, -0.3, @cols + 0.6, @rows + 0.6, stroke: MUTED, stroke_width: 1.0 / scale)
+      each_tile(view) do |at, x, y|
+        set = now[at]
+        if set == NONE
+          canvas.rect(x - 0.38, y - 0.38, 0.76, 0.76, fill: BLOCK, radius: 0.16)
+          next
+        end
+        4.times do |side|
+          across = SIDES[side][1].to_f
+          down = SIDES[side][0].to_f
+          case side_of(set, side)
+          when POSSIBLE
+            stubs << {x, y, x + across * 0.2, y + down * 0.2}
+          when CERTAIN
+            line = {x, y, x + across / 2, y + down / 2}
+            if done
+              finished << line
+            elsif lit.has_key?(at) || side_of(earlier[at], side) != CERTAIN
+              new << line
+            elsif @given[at]
+              given << line
+            else
+              placed << line
+            end
+          end
+        end
+      end
+      canvas.lines(stubs, stroke: WIRE, stroke_width: 0.125, opacity: phase(scale, 5.0, 10.0)) if scale > 5.0
+      canvas.lines(placed, stroke: PLACED, stroke_width: thick)
+      canvas.lines(given, stroke: TEXT, stroke_width: thick)
+      canvas.lines(new, stroke: NEW, stroke_width: thick)
+      canvas.lines(finished, stroke: DONE, stroke_width: thick)
+    end
+  end
+
+  # A cross on every connection that went between *earlier* and *now*.
+  def draw_cuts(canvas : Canvas, view : View, now : Array(Int32), earlier : Array(Int32)) : Nil
+    crosses = [] of Segment
+    canvas.viewport(LEFT, TOP, WIDE, HIGH, view: view) do
+      each_tile(view) do |at, x, y|
+        [1, 2].each do |side|
+          next unless side_of(earlier[at], side) == POSSIBLE && side_of(now[at], side) == CLOSED
+          cx = x + SIDES[side][1] / 2.0
+          cy = y + SIDES[side][0] / 2.0
+          canvas.circle(cx, cy, 0.46, fill: BACKGROUND)
+          crosses << {cx - 0.29, cy - 0.29, cx + 0.29, cy + 0.29} << {cx - 0.29, cy + 0.29, cx + 0.29, cy - 0.29}
+        end
+      end
+      canvas.lines(crosses, stroke: CUT, stroke_width: 0.2)
+    end
+  end
+end
+
+# The film's scenes: the whole board, the way in to the corner, a moment
+# there, the steps, a moment on the result, and the way back out.
+ZOOM = 2.4
+REST = 1.2
+
+def scenes(steps : Array(Float64)) : Timeline
+  Timeline.new([ZOOM, REST] + steps + [REST * 2, ZOOM], lead_in: 2.0, hold: 4.5)
+end
+
+# Part one: every tile looks at its neighbours, round after round, until
+# none learns anything more.
+class Repairing
+  getter timeline : Timeline
+
+  @picture : Picture
+  @start : Array(Int32)
+  @steps : Array(Step)
+  @traces : Int32
+
+  def initialize(board : Mainboard)
+    @start = snapshot(board)
+    @picture = Picture.new(@start, board.options.rows, board.options.cols)
+    @traces = @start.count { |set| set != NONE }
+    @steps = [] of Step
+    loop do
+      before = snapshot(board)
+      changed = round(board)
+      break if changed == 0
+      @steps << Step.new(false, before, board, changed)
+    end
+    @timeline = scenes(@steps.map_with_index do |step, index|
+      index < 2 ? 2.2 : (@picture.changes_corner?(step) ? 0.7 : 0.12)
+    end)
+  end
+
+  def draw(frame : Frame) : Canvas
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+    none = Hash(Int32, Bool).new
+    last = @steps.last
+    known = last.known
+    line = ""
+
+    if frame.step < 2
+      # The whole board, then the way in to the corner.
+      view = frame.step == 0 ? zoom(@picture.whole, @picture.corner, ease(frame.progress)) : @picture.corner
+      @picture.draw(canvas, view, @start, @start, none, false)
+      line = frame.position == 0.0 ? "the whole board: the traces that survived the damage" : "a closer look at its top right corner"
+      known = @start.count { |set| set.popcount == 1 }
+    elsif frame.step < @steps.size + 2
+      step = @steps[frame.step - 2]
+      @picture.draw(canvas, @picture.corner, step.after, step.before, none, false)
+      line = "round #{frame.step - 1}: #{counted(step.changed, "tile learns", "tiles learn")} something from the tiles next to it"
+      known = step.known
+    else
+      # The result, then the way back out.
+      out = frame.step == @steps.size + 3
+      view = out ? zoom(@picture.corner, @picture.whole, ease(frame.progress)) : @picture.corner
+      @picture.draw(canvas, view, last.after, last.after, none, false)
+      line = "the neighbours have no more to tell: #{counted(@traces - known, "tile is", "tiles are")} still open"
+    end
+
+    canvas.text(LEFT, 36, "Part one: a trace connects to every neighbour that connects to it, and to no other", size: 15, fill: MUTED)
+    canvas.text(LEFT, 60, line, size: 15, fill: TEXT)
+    if frame.step >= @steps.size + 2
+      canvas.text(LEFT, 432, "print time #{grouped(last.time)}", size: 24, fill: DONE, weight: "bold")
+      canvas.text(WIDTH - LEFT, 432, "#{grouped(known.to_i64)} of #{grouped(@traces.to_i64)} traces known", size: 15, fill: MUTED, anchor: "end")
+    else
+      canvas.text(LEFT, 432, "#{grouped(known.to_i64)} traces known", size: 24, fill: NEW, weight: "bold")
+      canvas.text(WIDTH - LEFT, 432, "of #{grouped(@traces.to_i64)}", size: 15, fill: MUTED, anchor: "end")
+    end
+    canvas
+  end
+end
+
+# Part two: all the traces are one loop, so a connection that would close a
+# strand into a loop of its own is ruled out. That tells the neighbours more,
+# and the two take turns until one loop is left.
+class Looping
+  getter timeline : Timeline
+
+  @picture : Picture
+  @start : Array(Int32)
+  @steps : Array(Step)
+  @traces : Int32
+  @strands : Int32
+
+  def initialize(board : Mainboard)
+    @picture = Picture.new(snapshot(board), board.options.rows, board.options.cols)
+    board.repair
+    @start = snapshot(board)
+    @traces = @start.count { |set| set != NONE }
+    @strands = strands(board).count
+    @steps = [] of Step
+    loop do
+      before = snapshot(board)
+      joined = strands(board)
+      found = board.cut_early_loops || raise "a loop closed too early"
+      break if found.empty?
+      @steps << Step.new(true, before, board, found.size // 2, @picture.kept_open(before, snapshot(board), joined))
+      loop do
+        before = snapshot(board)
+        changed = round(board)
+        break if changed == 0
+        @steps << Step.new(false, before, board, changed)
+      end
+    end
+    raise "this board needs guessing, which the film does not show" unless @steps.last.known == @traces
+
+    cuts = 0
+    @timeline = scenes(@steps.map do |step|
+      if step.cut
+        cuts += 1
+        cuts == 1 ? 3.5 : (@picture.changes_corner?(step) ? 2.0 : 0.4)
+      else
+        @picture.changes_corner?(step) ? 0.4 : 0.08
+      end
+    end)
+  end
+
+  def draw(frame : Frame) : Canvas
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+    none = Hash(Int32, Bool).new
+    last = @steps.last
+    known = last.known
+    strands = 1
+    line = ""
+
+    if frame.step < 2
+      view = frame.step == 0 ? zoom(@picture.whole, @picture.corner, ease(frame.progress)) : @picture.corner
+      @picture.draw(canvas, view, @start, @start, none, false)
+      line = frame.position == 0.0 ? "the whole board, where part one stopped" : "a closer look at its top right corner"
+      known = @start.count { |set| set.popcount == 1 }
+      strands = @strands
+    elsif frame.step < @steps.size + 2
+      step = @steps[frame.step - 2]
+      known = step.known
+      strands = step.strands
+      if step.cut
+        # The strands light up, the crosses land, then the connections go.
+        @picture.draw(canvas, @picture.corner, frame.progress < 0.7 ? step.before : step.after, step.before, step.lit, false)
+        @picture.draw_cuts(canvas, @picture.corner, step.after, step.before) if frame.progress >= 0.3
+        line = "#{counted(step.changed, "connection", "connections")} would join the two ends of one strand: ruled out"
+      else
+        @picture.draw(canvas, @picture.corner, step.after, step.before, none, false)
+        line = "which tells the tiles next to them more: #{counted(step.changed, "tile learns", "tiles learn")} something"
+      end
+    else
+      out = frame.step == @steps.size + 3
+      view = out ? zoom(@picture.corner, @picture.whole, ease(frame.progress)) : @picture.corner
+      @picture.draw(canvas, view, last.after, last.after, none, true)
+      line = "every trace is known, and they are one loop"
+    end
+
+    canvas.text(LEFT, 36, "Part two: all the traces are one loop, so no strand may close into a loop of its own", size: 15, fill: MUTED)
+    canvas.text(LEFT, 60, line, size: 15, fill: TEXT)
+    if frame.step >= @steps.size + 2
+      canvas.text(LEFT, 432, "print time #{grouped(last.time)}", size: 24, fill: DONE, weight: "bold")
+      canvas.text(WIDTH - LEFT, 432, "one loop of #{grouped(@traces.to_i64)} traces", size: 15, fill: MUTED, anchor: "end")
+    else
+      canvas.text(LEFT, 432, counted(strands, "strand", "strands"), size: 24, fill: NEW, weight: "bold")
+      canvas.text(WIDTH - LEFT, 432, "#{grouped(known.to_i64)} of #{grouped(@traces.to_i64)} traces known", size: 15, fill: MUTED, anchor: "end")
+    end
+    canvas
+  end
+end
+
+which = Program.args.find { |arg| arg == "1" || arg == "2" } || "both"
+lines = File.read("input").lines
+
+unless which == "2"
+  repairing = Repairing.new(Mainboard.parse(lines))
+  render("part1.gif", repairing.timeline, fps: 15) { |frame| repairing.draw(frame) }.or_panic
+  puts "wrote part1.gif"
+end
+unless which == "1"
+  looping = Looping.new(Mainboard.parse(lines))
+  render("part2.gif", looping.timeline, fps: 15) { |frame| looping.draw(frame) }.or_panic
+  puts "wrote part2.gif"
+end
