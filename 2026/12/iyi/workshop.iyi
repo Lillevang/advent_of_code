@@ -1,0 +1,326 @@
+module workshop
+
+import std/text
+import github.com/lillevang/collections-iyi/heap/priority_queue::{PriorityQueue}
+
+# The room the whole workshop is one recursive deployment of.
+pub ENTRANCE = 'T'
+
+# How many times the map of room names is expanded before the rooms become walls and floor.
+pub EXPANSIONS = 8
+
+# Sides of a square, paired so that `side ^ 1` is the side facing it.
+pub UP    = 0
+pub DOWN  = 1
+pub LEFT  = 2
+pub RIGHT = 3
+
+# One step off each side, as {row, column}.
+AHEAD = [{-1, 0}, {1, 0}, {0, -1}, {0, 1}]
+
+# An opening in the outer wall of a block: the side it is on and how many cells along that side it sits.
+pub struct Port
+  getter side : Int32
+  getter offset : Int64
+
+  def initialize(@side : Int32, @offset : Int64)
+  end
+
+  def same?(other : Port) : Bool
+    side == other.side && offset == other.offset
+  end
+end
+
+# A deployed room seen from outside: how wide it is in cells, the openings in its outer wall that lead anywhere, and the fewest steps from each opening to
+#  each other one (-1 where there is no way through).
+#
+# This is all a larger room needs to know about the rooms it is filled with, so a room of any depth is worked out once per name and never drawn.
+pub class Block
+  getter size : Int64
+  getter ports : Array(Port)
+  getter steps : Array(Array(Int64))
+
+  def initialize(@size : Int64, @ports : Array(Port), @steps : Array(Array(Int64)))
+  end
+
+  # Drops the openings that reach no other opening. A way in that is also the only way out is a dead end to everything outside the block.
+  def self.through(size : Int64, ports : Array(Port), steps : Array(Array(Int64))) : Block
+    kept = [] of Int32
+    ports.size.times do |from|
+      leads = false
+      ports.size.times { |to| leads = true if to != from && steps[from][to] >= 0 }
+      kept << from if leads
+    end
+    Block.new(size, kept.map { |index| ports[index] }, kept.map { |from| kept.map { |to| steps[from][to] } })
+  end
+
+  # Which of the ports is on *side* at *offset*, or -1.
+  def index(side : Int32, offset : Int64) : Int32
+    ports.size.times do |nth|
+      return nth if ports[nth].side == side && ports[nth].offset == offset
+    end
+    -1
+  end
+
+  # The fewest steps from any opening on the left to any opening on the right, or -1.
+  def across : Int64
+    best = -1_i64
+    ports.size.times do |from|
+      next unless ports[from].side == LEFT
+      ports.size.times do |to|
+        next unless ports[to].side == RIGHT
+        found = steps[from][to]
+        best = found if found >= 0 && (best < 0 || found < best)
+      end
+    end
+    best
+  end
+end
+
+# One room type of the schematic: the room names it is filled with in recursive mode and its walls and floor in mundane mode.
+pub struct Room
+  getter name : Char
+  getter layout : Array(String)
+  getter floor : Array(String)
+
+  def initialize(@name : Char, @layout : Array(String), @floor : Array(String))
+  end
+
+  def self.parse_all(lines : Array(String)) : Array(Room)
+    groups = [] of Array(String)
+    group = [] of String
+    lines.each do |line|
+      if line.empty?
+        groups << group unless group.empty?
+        group = [] of String
+      else
+        group << line
+      end
+    end
+    groups << group unless group.empty?
+
+    rooms = [] of Room
+    (groups.size // 3).times do |nth|
+      # The header is `Room "T":`, the name right after the first quote.
+      rooms << Room.new(groups[nth * 3][0].split('"')[1][0], groups[nth * 3 + 1], groups[nth * 3 + 2])
+    end
+    rooms
+  end
+
+  # The room in mundane mode: a flood fill from each opening over the floor.
+  def mundane : Block
+    width = floor.size
+    ports = [] of Port
+    width.times do |along|
+      [{UP, 0, along}, {DOWN, width - 1, along}, {LEFT, along, 0}, {RIGHT, along, width - 1}].each do |side, row, column|
+        ports << Port.new(side, along.to_i64) if floor[row][column] == '.'
+      end
+    end
+    steps = ports.map do |port|
+      seen = flood(cell(port))
+      ports.map { |other| seen[cell(other)] }
+    end
+    Block.through(width.to_i64, ports, steps)
+  end
+
+  # The floor cells of a shortest walk between two openings of the mundane room, both ends included, as {row, column}.
+  def walk(from : Port, to : Port) : Array(Tuple(Int32, Int32))
+    width = floor.size
+    seen = flood(cell(from))
+    at = cell(to)
+    raise "no way between those openings" if seen[at] < 0
+    cells = [{at // width, at % width}]
+    until seen[at] == 0
+      AHEAD.each do |down, right|
+        row = at // width + down
+        column = at % width + right
+        next if row < 0 || column < 0 || row >= width || column >= width
+        next unless seen[row * width + column] == seen[at] - 1
+        at = row * width + column
+        break
+      end
+      cells << {at // width, at % width}
+    end
+    cells.reversed
+  end
+
+  # The room in recursive mode, filled with rooms that are already known as blocks.
+  def filled_with(blocks : Hash(Char, Block)) : Block
+    Filling.new(layout.map { |row| row.chars.map { |name| blocks[name] } }).block
+  end
+
+  # The same, kept as the graph it was worked out on, for asking which way a route goes.
+  def filling(blocks : Hash(Char, Block)) : Filling
+    Filling.new(layout.map { |row| row.chars.map { |name| blocks[name] } })
+  end
+
+  # The floor cell of an opening, as row * width + column.
+  private def cell(port : Port) : Int32
+    width = floor.size
+    along = port.offset.to_i32
+    return along if port.side == UP
+    return (width - 1) * width + along if port.side == DOWN
+    return along * width if port.side == LEFT
+    along * width + width - 1
+  end
+
+  # The steps from one floor cell to every other, -1 for walls and floor out of reach.
+  private def flood(start : Int32) : Array(Int64)
+    width = floor.size
+    seen = Array(Int64).new(width * width, -1_i64)
+    seen[start] = 0_i64
+    queue = [start]
+    head = 0
+    while head < queue.size
+      at = queue[head]
+      head += 1
+      AHEAD.each do |down, right|
+        row = at // width + down
+        column = at % width + right
+        next if row < 0 || column < 0 || row >= width || column >= width
+        next if floor[row][column] == '#' || seen[row * width + column] >= 0
+        seen[row * width + column] = seen[at] + 1
+        queue << row * width + column
+      end
+    end
+    seen
+  end
+end
+
+# One block on a route through a filled room: where it lies, and which of its own openings the route comes in and goes out by.
+pub struct Leg
+  getter row : Int32
+  getter column : Int32
+  getter enter : Int32
+  getter leave : Int32
+
+  def initialize(@row : Int32, @column : Int32, @enter : Int32, @leave : Int32)
+  end
+end
+
+# A room in recursive mode as a graph. Every opening of every block inside is a node; a block joins its own openings at the steps it takes to cross it,
+# and two blocks side by side join where both have an opening, one step apart.
+pub class Filling
+  getter inside : Array(Array(Block))
+  # The openings in the outer wall, dead ends included, and the node of each.
+  getter ports : Array(Port)
+  @outer : Array(Int32)
+  @edges : Array(Array(Tuple(Int32, Int64)))
+  # The block and opening a node stands for: {row, column, opening}.
+  @places : Array(Tuple(Int32, Int32, Int32))
+
+  def initialize(@inside : Array(Array(Block)))
+    width = @inside.size
+    first = [] of Array(Int32) # the node of each block's first opening
+    @places = [] of Tuple(Int32, Int32, Int32)
+    @inside.each_with_index do |blocks, row|
+      starts = [] of Int32
+      blocks.each_with_index do |block, column|
+        starts << @places.size
+        block.ports.size.times { |nth| @places << {row, column, nth} }
+      end
+      first << starts
+    end
+
+    @edges = Array(Array(Tuple(Int32, Int64))).new(@places.size) { [] of Tuple(Int32, Int64) }
+    @ports = [] of Port
+    @outer = [] of Int32
+    @places.each_with_index do |place, node|
+      row, column, nth = place
+      block = @inside[row][column]
+      port = block.ports[nth]
+      block.ports.size.times do |other|
+        @edges[node] << {node - nth + other, block.steps[nth][other]} if other != nth && block.steps[nth][other] >= 0
+      end
+
+      down, right = AHEAD[port.side]
+      if row + down < 0 || column + right < 0 || row + down >= width || column + right >= width
+        along = port.side < LEFT ? column : row
+        @ports << Port.new(port.side, block.size * along + port.offset)
+        @outer << node
+      else
+        facing = @inside[row + down][column + right].index(port.side ^ 1, port.offset)
+        @edges[node] << {first[row + down][column + right] + facing, 1_i64} if facing >= 0
+      end
+    end
+  end
+
+  # The filled room seen from outside.
+  def block : Block
+    steps = @outer.map do |start|
+      best, via = search(start, @edges)
+      @outer.map { |node| best[node] }
+    end
+    Block.through(@inside[0][0].size * @inside.size, @ports, steps)
+  end
+
+  # The blocks a shortest route between two outer openings passes through, in order.
+  def route(from : Port, to : Port) : Array(Leg)
+    start = -1
+    goal = -1
+    @ports.each_with_index do |port, nth|
+      start = @outer[nth] if port.same?(from)
+      goal = @outer[nth] if port.same?(to)
+    end
+    raise "no such openings" if start < 0 || goal < 0
+    best, via = search(start, @edges)
+    raise "no way between those openings" if best[goal] < 0
+
+    nodes = [goal]
+    until nodes.last == start
+      nodes << via[nodes.last]
+    end
+    nodes = nodes.reversed
+
+    legs = [] of Leg
+    entered = 0
+    nodes.size.times do |nth|
+      row, column, opening = @places[nodes[nth]]
+      last = nth == nodes.size - 1
+      next unless last || @places[nodes[nth + 1]][0] != row || @places[nodes[nth + 1]][1] != column
+      legs << Leg.new(row, column, @places[nodes[entered]][2], opening)
+      entered = nth + 1
+    end
+    legs
+  end
+end
+
+# Dijkstra: the fewest steps from *start* to every node, -1 for the ones out of reach, and the node each was reached from.
+def search(start : Int32, edges : Array(Array(Tuple(Int32, Int64)))) : Tuple(Array(Int64), Array(Int32))
+  best = Array(Int64).new(edges.size, -1_i64)
+  via = Array(Int32).new(edges.size, -1)
+  best[start] = 0_i64
+  queue = PriorityQueue(Int32, Int64).new
+  queue.push(start, 0_i64)
+  until queue.empty?
+    node, so_far = queue.pop_entry.or_panic
+    next if so_far > best[node]
+    edges[node].each do |to, cost|
+      next if best[to] >= 0 && best[to] <= so_far + cost
+      best[to] = so_far + cost
+      via[to] = node
+      queue.push(to, so_far + cost)
+    end
+  end
+  {best, via}
+end
+
+# Every room as a block at every depth: first all of them in mundane mode, then each filled with the ones before, *fillings* times over.
+pub def deployments(rooms : Array(Room), fillings : Int32) : Array(Hash(Char, Block))
+  blocks = Hash(Char, Block).new
+  rooms.each { |room| blocks[room.name] = room.mundane }
+  levels = [blocks]
+  fillings.times do
+    filled = Hash(Char, Block).new
+    rooms.each { |room| filled[room.name] = room.filled_with(levels.last) }
+    levels << filled
+  end
+  levels
+end
+
+# The fewest steps from the leftmost column to the rightmost one, once the entrance room's map has been expanded *expansions* times and every room in
+# it deployed in mundane mode.
+pub def fewest_steps(rooms : Array(Room), expansions : Int32) : Int64
+  # The entrance room's own map is one filling; each expansion is one more.
+  deployments(rooms, expansions + 1).last[ENTRANCE].across
+end

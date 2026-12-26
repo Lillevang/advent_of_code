@@ -1,0 +1,331 @@
+# Renders day11_pt1.gif and/or day11_pt2.gif. Each shows the line of the software that is running and what it does
+# to the accumulator: first the puzzle's example (./input_small) slowly, then the real software (./input) fast.
+#
+#     iyi run visualize.iyi         both
+#     iyi run visualize.iyi -- 1    part one only
+import std/float
+import std/int
+import std/math::{Math}
+import std/text
+import logistics::{Instruction, Segment, ITEM, everywhere, advance, reach}
+import github.com/lillevang/vivant-iyi/canvas::{Canvas}
+import github.com/lillevang/vivant-iyi/ease::{ease, phase, lerp}
+import github.com/lillevang/vivant-iyi/timeline::{Timeline, Frame}
+import github.com/lillevang/vivant-iyi/renderer::{render}
+
+BACKGROUND = "#111318"
+GRID       = "#2f3540"
+TEXT       = "#e6e8eb"
+MUTED      = "#7b818a"
+DONE       = "#3dd68c"
+FALSE      = "#e5484d"
+MOVING     = "#ffc53d"
+
+WIDTH  = 800
+HEIGHT = 450
+LEFT   = 30.0
+MIDDLE = WIDTH / 2
+# How wide a letter of the monospace font is, as a share of its size.
+LETTER = 0.602
+
+# The example line by line, a pause, then the real software with only its first and last lines slow enough to read.
+def schedule(example : Int32, real : Int32, seconds : Float64) : Timeline
+  fast = Timeline.paced(real, head: 3, tail: 4, slow: 1.3, blur: 7.0, ramp: 0.7, lead_in: 0.0, hold: 0.0)
+  Timeline.new([seconds] * example + [3.0] + fast.durations, lead_in: 1.5, hold: 4.0)
+end
+
+# The running line of *program*, large, with the lines around it scrolling past. *verdict* colours its condition:
+# 1 when it holds, -1 when it does not, 0 to leave it alone.
+def window(canvas : Canvas, program : Array(Instruction), index : Int32, progress : Float64, verdict : Int32) : Nil
+  centre = index - 1 + ease(phase(progress, 0.0, 0.2))
+  (index - 3..index + 2).each do |line|
+    next if line < 0 || line >= program.size
+    away = (line - centre).abs
+    next if away > 1.6
+    size = lerp(21, 13, Math.min(away, 1.0))
+    y = 122 + (line - centre) * 30 + size * 0.35
+    instruction = program[line]
+    whole = instruction.text
+    start = MIDDLE - whole.size * LETTER * size / 2
+    if line == index && progress > 0 && away < 0.5
+      words = whole.split(' ')
+      action = words[0, 5].join(" ")
+      canvas.text(start, y, action, size: size, fill: TEXT, weight: "bold")
+      if instruction.guard != ' '
+        fill = progress < 0.25 || verdict == 0 ? TEXT : (verdict > 0 ? DONE : FALSE)
+        canvas.text(start + (action.size + 1) * LETTER * size, y, whole[action.size + 1, whole.size], size: size, fill: fill, weight: "bold")
+      end
+    else
+      canvas.text(start, y, whole, size: size, fill: MUTED, opacity: 1 - away * 0.45)
+    end
+  end
+end
+
+# Part one: one accumulator. Each line is shown with the sum it does, and the accumulator takes the answer.
+class Single
+  getter timeline : Timeline
+
+  @example : Array(Instruction)
+  @real : Array(Instruction)
+  @small : Array(Int64)
+  @large : Array(Int64)
+
+  def initialize(@example : Array(Instruction), @real : Array(Instruction))
+    @small = trace(@example)
+    @large = trace(@real)
+    @timeline = schedule(@example.size, @real.size, 2.0)
+  end
+
+  # The accumulator before each instruction, and after the last.
+  def trace(program : Array(Instruction)) : Array(Int64)
+    values = [ITEM]
+    program.each { |instruction| values << instruction.apply(values.last) }
+    values
+  end
+
+  def register(canvas : Canvas, value : Int64, fill : String) : Nil
+    canvas.rect(MIDDLE - 230, 262, 460, 84, stroke: fill == TEXT ? GRID : fill, stroke_width: 1.5, radius: 8)
+    canvas.text(MIDDLE - 214, 284, "acc", size: 14, fill: MUTED)
+    canvas.text(MIDDLE, 322, value.to_s, size: 38, fill: fill, weight: "bold", anchor: "middle")
+  end
+
+  def draw(frame : Frame) : Canvas
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+    canvas.text(LEFT, 36, "Part one: item #{ITEM} goes through the software, one line at a time", size: 15, fill: MUTED)
+    lines = @example.size
+    if frame.step < lines
+      line(canvas, "the example", @example, @small, frame.step, frame.progress, false)
+    elsif frame.step == lines
+      window(canvas, @example, lines - 1, 1.0, 0)
+      canvas.text(LEFT, 60, "the example has run. Next: the real software, #{@real.size} lines", size: 15, fill: TEXT)
+      register(canvas, @small.last, DONE)
+      canvas.text(LEFT, 432, "example: location #{@small.last}", size: 24, fill: DONE, weight: "bold")
+    else
+      last = frame.step == lines + @real.size && frame.progress >= 1.0
+      line(canvas, "the real software", @real, @large, frame.step - lines - 1, frame.progress, last)
+    end
+    canvas
+  end
+
+  def line(canvas : Canvas, name : String, program : Array(Instruction), values : Array(Int64), index : Int32, progress : Float64, finished : Bool) : Nil
+    instruction = program[index]
+    before = values[index]
+    after = values[index + 1]
+    runs = instruction.runs?(before)
+    started = index > 0 || progress > 0
+    window(canvas, program, index, progress, runs ? 1 : -1)
+    if finished
+      canvas.text(LEFT, 60, "#{name} has run", size: 15, fill: TEXT)
+      register(canvas, after, DONE)
+      canvas.text(LEFT, 432, "location #{after}", size: 24, fill: DONE, weight: "bold")
+      return
+    end
+    canvas.text(LEFT, 60, started ? "#{name}: line #{index + 1} of #{program.size}" : "#{name}: #{program.size} lines", size: 15, fill: TEXT)
+
+    # The sum the line does, or why it does none.
+    if progress >= 0.3
+      if runs
+        sum = instruction.add ? "#{before} + #{instruction.value} = #{after}" : "#{instruction.value} - #{before} = #{after}"
+        canvas.text(MIDDLE, 226, sum, size: 17, fill: MOVING, anchor: "middle")
+      else
+        canvas.text(MIDDLE, 226, "#{before} is not #{instruction.guard == '<' ? "below" : "above"} #{instruction.limit}: skipped", size: 17, fill: MUTED, anchor: "middle")
+      end
+    end
+    updated = progress >= 0.6
+    register(canvas, updated ? after : before, updated && runs ? MOVING : TEXT)
+  end
+end
+
+# One row of the accumulator table while a line runs: values *low* to *high*, each led to by *count* locations,
+# and where the line sends them if it runs on them.
+struct Row
+  getter low : Int64
+  getter high : Int64
+  getter count : Int64
+  getter runs : Bool
+  getter new_low : Int64
+  getter new_high : Int64
+
+  def initialize(@low : Int64, @high : Int64, @count : Int64, @runs : Bool, @new_low : Int64, @new_high : Int64)
+  end
+end
+
+# Part two: every location at once. The accumulator is no longer one number but a table: ranges of values, and how
+# many locations lead to each value in the range. A line cuts the table at its condition, moves the ranges it runs
+# on, and ranges that land on each other add up.
+class Every
+  RANGE = 310.0
+  COUNT = 650.0
+  FIRST = 244.0
+  ROWS  = 168.0
+
+  getter timeline : Timeline
+
+  @example : Array(Instruction)
+  @real : Array(Instruction)
+  # The table before each instruction, and after the last.
+  @small : Array(Array(Segment))
+  @large : Array(Array(Segment))
+
+  def initialize(@example : Array(Instruction), @real : Array(Instruction))
+    @small = tables(@example)
+    @large = tables(@real)
+    @timeline = schedule(@example.size, @real.size, 3.2)
+  end
+
+  def tables(program : Array(Instruction)) : Array(Array(Segment))
+    all = [everywhere(program)]
+    program.each { |instruction| all << advance(all.last, instruction) }
+    all
+  end
+
+  # A table cut at an instruction's condition, in order of value.
+  def cut(table : Array(Segment), instruction : Instruction) : Array(Row)
+    rows = [] of Row
+    table.each do |segment|
+      stay_low, stay_high, low, high = instruction.cut(segment.low, segment.high)
+      stays = Row.new(stay_low, stay_high, segment.count, false, stay_low, stay_high)
+      first = instruction.add ? instruction.image(low) : instruction.image(high)
+      second = instruction.add ? instruction.image(high) : instruction.image(low)
+      moves = Row.new(low, high, segment.count, true, first, second)
+      (instruction.guard == '<' ? [moves, stays] : [stays, moves]).each { |row| rows << row if row.low <= row.high }
+    end
+    rows
+  end
+
+  # A value of the table. The table has no end in either direction; the solution only stops it where no location
+  # can matter any more, and those ends are written as endless.
+  def value(number : Int64, program : Array(Instruction)) : String
+    edge = reach(program) // 2
+    number > edge ? "∞" : (number < 0 - edge ? "-∞" : number.to_s)
+  end
+
+  def range(low : Int64, high : Int64, program : Array(Instruction)) : String
+    low == high ? value(low, program) : "#{value(low, program)} … #{value(high, program)}"
+  end
+
+  def heading(canvas : Canvas) : Nil
+    canvas.text(RANGE, 214, "acc", size: 13, fill: MUTED, anchor: "end")
+    canvas.text(COUNT, 214, "locations leading to each value", size: 13, fill: MUTED, anchor: "end")
+    canvas.line(150, 222, WIDTH - 150, 222, stroke: GRID)
+  end
+
+  def entry(canvas : Canvas, slot : Int32, slots : Int32, text : String, count : Int64, fill : String) : Nil
+    canvas.text(RANGE, height(slot, slots), text, size: letters(slots), fill: fill, anchor: "end")
+    canvas.text(COUNT, height(slot, slots), count.to_s, size: letters(slots), fill: fill, anchor: "end")
+  end
+
+  # Where row *slot* of *slots* is written, and how large: a long table is squeezed to fit.
+  def height(slot : Int32, slots : Int32) : Float64
+    FIRST + slot * Math.min(22.0, ROWS / slots)
+  end
+
+  def letters(slots : Int32) : Float64
+    Math.min(15.0, ROWS / slots * 0.75)
+  end
+
+  # Whether a range lies wholly beyond where the solution stops the table. Such a range is only there because the
+  # table has to stop somewhere, and is left out.
+  def beyond?(low : Int64, high : Int64, program : Array(Instruction)) : Bool
+    edge = reach(program) // 2
+    low > edge || high < 0 - edge
+  end
+
+  def table(canvas : Canvas, program : Array(Instruction), segments : Array(Segment), finished : Bool) : Nil
+    shown = segments.reject { |segment| beyond?(segment.low, segment.high, program) }
+    shown.each_with_index do |segment, slot|
+      found = finished && segment.low <= ITEM && ITEM <= segment.high
+      entry(canvas, slot, shown.size, range(segment.low, segment.high, program), segment.count, found ? DONE : TEXT)
+    end
+  end
+
+  def holding(segments : Array(Segment)) : Int64
+    count = 0_i64
+    segments.each { |segment| count += segment.count if segment.low <= ITEM && ITEM <= segment.high }
+    count
+  end
+
+  def draw(frame : Frame) : Canvas
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+    canvas.text(LEFT, 36, "Part two: every location goes through the software at once", size: 15, fill: MUTED)
+    lines = @example.size
+    if frame.step < lines
+      line(canvas, frame.step, frame.progress)
+    elsif frame.step == lines
+      window(canvas, @example, lines - 1, 1.0, 0)
+      canvas.text(LEFT, 60, "the example has run. Next: the real software, #{@real.size} lines", size: 15, fill: TEXT)
+      heading(canvas)
+      table(canvas, @example, @small.last, true)
+      canvas.text(LEFT, 432, "example: #{holding(@small.last)} locations hold item #{ITEM}", size: 24, fill: DONE, weight: "bold")
+    else
+      running(canvas, frame.step - lines - 1, frame.progress)
+    end
+    canvas
+  end
+
+  # A line of the example: the table is cut, the part the line runs on moves, and the pieces are put together.
+  def line(canvas : Canvas, index : Int32, progress : Float64) : Nil
+    instruction = @example[index]
+    started = index > 0 || progress > 0
+    last = index == @example.size - 1
+    window(canvas, @example, index, progress, 0)
+    canvas.text(LEFT, 60, started ? "the example: line #{index + 1} of #{@example.size}" : "the example: every location starts on its own value", size: 15, fill: TEXT)
+    heading(canvas)
+    if progress < 0.2
+      table(canvas, @example, @small[index], false)
+    elsif progress < 0.72
+      rows = cut(@small[index], instruction).reject { |row| beyond?(row.low, row.high, @example) }
+      rows.each_with_index do |row, slot|
+        text = range(row.low, row.high, @example)
+        entry(canvas, slot, rows.size, text, row.count, row.runs ? MOVING : TEXT)
+        if row.runs && progress >= 0.42
+          canvas.text(RANGE + 14, height(slot, rows.size), "→ #{range(row.new_low, row.new_high, @example)}", size: letters(rows.size), fill: MOVING, weight: "bold")
+        end
+      end
+      told = progress < 0.42 ? "the ranges the line runs on" : (instruction.add ? "they slide by #{instruction.value}" : "they flip: #{instruction.value} minus each")
+      canvas.text(MIDDLE, 190, told, size: 14, fill: MOVING, anchor: "middle")
+    else
+      table(canvas, @example, @small[index + 1], last)
+      canvas.text(MIDDLE, 190, "ranges that overlap add up", size: 14, fill: MUTED, anchor: "middle") unless last
+    end
+    if last && progress >= 0.72
+      canvas.text(LEFT, 432, "example: #{holding(@small.last)} locations hold item #{ITEM}", size: 24, fill: DONE, weight: "bold")
+    end
+  end
+
+  # The real software: the same table, with too many rows and too many locations to write out.
+  def running(canvas : Canvas, index : Int32, progress : Float64) : Nil
+    finished = index == @real.size - 1 && progress >= 1.0
+    window(canvas, @real, index, progress, 0)
+    after = @large[progress >= 0.6 ? index + 1 : index]
+    most = 0_i64
+    after.each { |segment| most = Math.max(most, segment.count) }
+    if finished
+      canvas.text(LEFT, 60, "the real software has run", size: 15, fill: TEXT)
+      heading(canvas)
+      entry(canvas, 0, 1, ITEM.to_s, holding(after), DONE)
+      canvas.text(COUNT, FIRST + 24, "and #{after.size - 1} more ranges", size: 13, fill: MUTED, anchor: "end")
+      canvas.text(LEFT, 432, "#{holding(after)} locations hold item #{ITEM}", size: 24, fill: DONE, weight: "bold")
+    else
+      canvas.text(LEFT, 60, "the real software: line #{index + 1} of #{@real.size}", size: 15, fill: TEXT)
+      canvas.text(MIDDLE, 240, "the table has #{after.size} ranges", size: 17, fill: TEXT, anchor: "middle")
+      canvas.text(MIDDLE, 290, most.to_s, size: 30, fill: MOVING, anchor: "middle", weight: "bold")
+      canvas.text(MIDDLE, 316, "locations lead to its most crowded value", size: 14, fill: MUTED, anchor: "middle")
+    end
+  end
+end
+
+which = Program.args.find { |arg| arg == "1" || arg == "2" } || "both"
+example = Instruction.parse_all(File.read("input_small").lines)
+real = Instruction.parse_all(File.read("input").lines)
+
+unless which == "2"
+  single = Single.new(example, real)
+  render("day11_pt1.gif", single.timeline, fps: 20) { |frame| single.draw(frame) }.or_panic
+  puts "wrote day11_pt1.gif"
+end
+unless which == "1"
+  every = Every.new(example, real)
+  render("day11_pt2.gif", every.timeline, fps: 20) { |frame| every.draw(frame) }.or_panic
+  puts "wrote day11_pt2.gif"
+end

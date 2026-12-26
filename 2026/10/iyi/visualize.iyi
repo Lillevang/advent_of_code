@@ -1,0 +1,234 @@
+# Renders day10_pt1.gif and/or day10_pt2.gif.
+#
+#     iyi run visualize.iyi         both, the first region of ./input
+#     iyi run visualize.iyi -- 1    part one only
+#     iyi run visualize.iyi -- r2   the second region instead
+import std/float
+import std/int
+import std/math::{Math}
+import std/text
+import harvest::{Region, STEPS}
+import github.com/lillevang/vivant-iyi/canvas::{Canvas}
+import github.com/lillevang/vivant-iyi/ease::{ease, clamp01}
+import github.com/lillevang/vivant-iyi/timeline::{Timeline, Frame}
+import github.com/lillevang/vivant-iyi/renderer::{render}
+
+BACKGROUND = "#111318"
+CRYSTAL    = "#2f3540"
+TEXT       = "#e6e8eb"
+MUTED      = "#7b818a"
+DONE       = "#3dd68c"
+WAITING    = "#3e7fb8"
+MOVING     = "#ffc53d"
+
+WIDTH  = 800
+HEIGHT = 450
+LEFT   = 30.0
+
+LETTERS = ['U', 'R', 'D', 'L']
+NAMES   = ["up", "right", "down", "left"]
+
+def counted(count : Int32, one : String, many : String) : String
+  "#{count} #{count == 1 ? one : many}"
+end
+
+# The map of a region, drawn as large as fits between the text above and below it.
+class Floor
+  TOP    =  96.0
+  BOTTOM = 392.0
+
+  getter region : Region
+  getter cell : Float64
+  @left : Float64
+  @top : Float64
+
+  def initialize(@region : Region)
+    map = @region.map
+    @cell = Math.min((WIDTH - 2 * LEFT) / map.cols, (BOTTOM - TOP) / map.rows)
+    @left = (WIDTH - @cell * map.cols) / 2
+    @top = TOP + (BOTTOM - TOP - @cell * map.rows) / 2
+  end
+
+  # The middle of a tile on the canvas. Rows and columns may be fractions, for a robot on its way between two tiles.
+  def at(row : Float64, col : Float64) : Tuple(Float64, Float64)
+    {@left + (col + 0.5) * @cell, @top + (row + 0.5) * @cell}
+  end
+
+  def draw(canvas : Canvas) : Nil
+    @region.map.each_with_coords do |char, row, col|
+      x, y = at(row.to_f, col.to_f)
+      if char == '#'
+        canvas.rect(x - @cell / 2, y - @cell / 2, @cell - 1, @cell - 1, fill: CRYSTAL, radius: 2)
+      elsif char == 'S'
+        canvas.rect(x - @cell * 0.4, y - @cell * 0.4, @cell * 0.8 - 1, @cell * 0.8 - 1, stroke: DONE, stroke_width: 1.5, radius: 3)
+      end
+    end
+  end
+
+  def robot(canvas : Canvas, row : Float64, col : Float64, fill : String) : Nil
+    x, y = at(row, col)
+    canvas.circle(x - 0.5, y - 0.5, @cell * 0.3, fill: fill)
+  end
+
+  def sheltered?(tile : Tuple(Int32, Int32)) : Bool
+    @region.map[tile[0], tile[1]] == 'S'
+  end
+end
+
+# Part one: the robots are instructed one at a time, and each walks straight to the shelter it was given.
+class Singly
+  getter timeline : Timeline
+
+  @floor : Floor
+  @routes : Array(Array(Tuple(Int32, Int32)))
+  # The instructions sent before each robot's first.
+  @before : Array(Int32)
+  @total : Int32
+
+  def initialize(region : Region)
+    @floor = Floor.new(region)
+    @routes = region.routes
+    @before = [] of Int32
+    @total = 0
+    @routes.each do |route|
+      @before << @total
+      @total += route.size - 1
+    end
+    @timeline = Timeline.even(@total, 0.16, lead_in: 1.5, hold: 4.0)
+  end
+
+  def draw(frame : Frame) : Canvas
+    finished = frame.step == @total - 1 && frame.progress >= 1.0
+    sent = finished ? @total : frame.step
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+    @floor.draw(canvas)
+
+    current = 0
+    @routes.each_with_index do |route, robot|
+      walked = Math.max(0.0, Math.min(frame.position - @before[robot], route.size - 1.0))
+      whole = walked.floor.to_i
+      current = robot if frame.step >= @before[robot]
+      here = route[whole]
+      row = here[0].to_f
+      col = here[1].to_f
+      if whole < route.size - 1
+        part = ease(walked - whole)
+        row += (route[whole + 1][0] - here[0]) * part
+        col += (route[whole + 1][1] - here[1]) * part
+      end
+
+      # The way it came.
+      whole.times do |leg|
+        x1, y1 = @floor.at(route[leg][0].to_f, route[leg][1].to_f)
+        x2, y2 = @floor.at(route[leg + 1][0].to_f, route[leg + 1][1].to_f)
+        canvas.line(x1 - 0.5, y1 - 0.5, x2 - 0.5, y2 - 0.5, stroke: WAITING, stroke_width: 2, opacity: 0.7)
+      end
+      x1, y1 = @floor.at(here[0].to_f, here[1].to_f)
+      x2, y2 = @floor.at(row, col)
+      canvas.line(x1 - 0.5, y1 - 0.5, x2 - 0.5, y2 - 0.5, stroke: WAITING, stroke_width: 2, opacity: 0.7)
+
+      home = whole == route.size - 1
+      @floor.robot(canvas, row, col, home ? DONE : (walked > 0 ? MOVING : WAITING))
+    end
+
+    canvas.text(LEFT, 36, "Part one: one robot at a time, each to a shelter of its own", size: 15, fill: MUTED)
+    if finished
+      canvas.text(LEFT, 60, "every robot is in a shelter", size: 15, fill: TEXT)
+    else
+      route = @routes[current]
+      letters = (0..frame.step - @before[current]).map do |leg|
+        step = {route[leg + 1][0] - route[leg][0], route[leg + 1][1] - route[leg][1]}
+        LETTERS[STEPS.index(step) || 0]
+      end.join
+      canvas.text(LEFT, 60, "robot #{current + 1} of #{@routes.size}: #{frame.progress > 0 || frame.step > 0 ? letters : ""}", size: 15, fill: TEXT)
+    end
+    canvas.text(LEFT, 432, counted(sent, "instruction", "instructions"), size: 24, fill: finished ? DONE : MOVING, weight: "bold")
+    canvas
+  end
+end
+
+# Part two: every instruction goes to all the robots at once. Those with a crystal in the way stay where they are.
+class Together
+  getter timeline : Timeline
+
+  @floor : Floor
+  @sequence : Array(Int32)
+  # Where the robots are before each instruction, and after the last.
+  @places : Array(Array(Tuple(Int32, Int32)))
+
+  def initialize(region : Region)
+    @floor = Floor.new(region)
+    @sequence = region.broadcast
+    @places = [region.robots]
+    @sequence.each do |step|
+      @places << @places.last.map do |tile|
+        near = {tile[0] + STEPS[step][0], tile[1] + STEPS[step][1]}
+        region.map[near[0], near[1]] == '#' ? tile : near
+      end
+    end
+    @timeline = Timeline.even(@sequence.size, 0.55, lead_in: 1.5, hold: 4.0)
+  end
+
+  def draw(frame : Frame) : Canvas
+    finished = frame.step == @sequence.size - 1 && frame.progress >= 1.0
+    started = frame.step > 0 || frame.progress > 0
+    step = @sequence[frame.step]
+    from = @places[frame.step]
+    to = @places[frame.step + 1]
+    # An instruction is carried out in the first part of its time, and then the robots rest.
+    part = clamp01(frame.progress / 0.65)
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+    @floor.draw(canvas)
+
+    stopped = 0
+    from.each_with_index do |tile, robot|
+      row = tile[0].to_f
+      col = tile[1].to_f
+      if to[robot] == tile
+        # It runs into the crystal and falls back.
+        stopped += 1
+        bump = 0.16 * 4 * part * (1 - part)
+        row += STEPS[step][0] * bump
+        col += STEPS[step][1] * bump
+        @floor.robot(canvas, row, col, @floor.sheltered?(tile) ? DONE : (started && part < 1 ? MUTED : WAITING))
+      else
+        row += STEPS[step][0] * ease(part)
+        col += STEPS[step][1] * ease(part)
+        @floor.robot(canvas, row, col, part >= 1 ? (@floor.sheltered?(to[robot]) ? DONE : WAITING) : MOVING)
+      end
+    end
+
+    canvas.text(LEFT, 36, "Part two: every instruction goes to all the robots at once", size: 15, fill: MUTED)
+    if finished
+      canvas.text(LEFT, 60, "every robot is in a shelter at the same time", size: 15, fill: TEXT)
+    elsif started
+      moving = from.size - stopped
+      line = "#{NAMES[step]}: #{counted(moving, "robot moves", "robots move")}"
+      line += ", #{counted(stopped, "is", "are")} stopped by a crystal" if stopped > 0
+      canvas.text(LEFT, 60, line, size: 15, fill: TEXT)
+    end
+
+    sent = started ? frame.step + 1 : 0
+    canvas.text(LEFT, 432, counted(sent, "instruction", "instructions"), size: 24, fill: finished ? DONE : MOVING, weight: "bold")
+    shown = Math.min(sent, 44)
+    letters = (sent - shown...sent).map { |at| LETTERS[@sequence[at]] }.join
+    canvas.text(WIDTH - LEFT, 432, letters, size: 15, fill: MUTED, anchor: "end")
+    canvas
+  end
+end
+
+which = Program.args.find { |arg| arg == "1" || arg == "2" } || "both"
+picked = Program.args.find { |arg| arg.starts_with?("r") }
+regions = Region.parse_all(File.read("input").lines)
+region = regions[picked ? picked[1, picked.size - 1].to_i - 1 : 0]
+
+unless which == "2"
+  singly = Singly.new(region)
+  render("day10_pt1.gif", singly.timeline, fps: 20) { |frame| singly.draw(frame) }.or_panic
+  puts "wrote day10_pt1.gif"
+end
+unless which == "1"
+  together = Together.new(region)
+  render("day10_pt2.gif", together.timeline, fps: 20) { |frame| together.draw(frame) }.or_panic
+  puts "wrote day10_pt2.gif"
+end

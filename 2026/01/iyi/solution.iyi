@@ -1,0 +1,48 @@
+import std/text
+
+# How an id is ordered: by how often it was seen, then by the id itself.
+struct Rank
+  getter count : Int64
+  getter id : Int64
+
+  def initialize(@count : Int64, @id : Int64)
+  end
+
+  def <(other : Rank) : Bool
+    count < other.count || (count == other.count && id < other.id)
+  end
+end
+
+# The distinct ids, the most (or least) frequent first; ids seen equally often go lowest first.
+def ranked(lines : Array(String), most_frequent_first : Bool) : Array(Int64)
+  counts = Hash(Int64, Int64).new
+  lines.map { |line| line.strip }.reject { |line| line.empty? }.each do |line|
+    id = line.to_i64
+    counts[id] = counts.fetch(id, 0_i64) + 1
+  end
+  counts.keys.sorted_by { |id| Rank.new(most_frequent_first ? 0_i64 - counts[id] : counts[id], id) }
+end
+
+def product_of_first_three(ids : Array(Int64)) : Int64
+  raise "need at least three distinct ids" if ids.size < 3
+  ids[0] * ids[1] * ids[2]
+end
+
+def part_one(lines : Array(String)) : Int64
+  product_of_first_three(ranked(lines, true))
+end
+
+def part_two(lines : Array(String)) : Int64
+  product_of_first_three(ranked(lines, false))
+end
+
+# iyi run solution.iyi                  both parts on ./input
+# iyi run solution.iyi -- 1             part one only
+# iyi run solution.iyi -- input_small   another file, with or without a part
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" }
+lines = File.read(paths.first? || "input").lines
+which = parts.first? || "both"
+
+puts part_one(lines) unless which == "2"
+puts part_two(lines) unless which == "1"

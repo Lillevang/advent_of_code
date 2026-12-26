@@ -1,0 +1,339 @@
+module harvest
+
+import std/int
+import github.com/lillevang/collections-iyi/grid/dense_grid::{DenseGrid}
+import github.com/lillevang/collections-iyi/heap/priority_queue::{PriorityQueue}
+
+# The four instructions, up, right, down and left, as steps `{row, col}`.
+pub STEPS = [{-1, 0}, {0, 1}, {1, 0}, {0, -1}]
+
+# Further than any walk on a map: the distance to a tile that cannot be reached.
+FAR = 1_000_000_000
+
+# The most joint positions a table of broadcast distances may cover.
+TABLE_LIMIT = 100_000
+
+# One robot under broadcast: the tiles it can stand on, numbered from 0 where it starts, and where each instruction takes it from each of them.
+class Walker
+  getter shelter : Int32
+  # `after[step][tile]` is the tile the robot is on after that instruction; the same tile when a crystal is in the way.
+  getter after : Array(Array(Int32))
+  # `before[step][tile]` lists the tiles that instruction brings the robot to *tile* from.
+  getter before : Array(Array(Array(Int32)))
+
+  def initialize(@shelter : Int32, @after : Array(Array(Int32)))
+    @before = @after.map do |targets|
+      sources = targets.map { |_tile| [] of Int32 }
+      targets.each_with_index { |target, tile| sources[target] << tile }
+      sources
+    end
+  end
+
+  def tiles : Int32
+    after.first.size
+  end
+end
+
+# The fewest broadcast instructions that bring a few of the robots home together, for every combination of tiles they can be on.
+class Table
+  getter walkers : Array(Int32)
+  getter sizes : Array(Int32)
+  getter distance : Array(Int32)
+
+  def initialize(@walkers : Array(Int32), @sizes : Array(Int32), @distance : Array(Int32))
+  end
+
+  # Works backwards from all of them being home: the positions one instruction earlier, then the ones before those.
+  def self.build(all : Array(Walker), walkers : Array(Int32)) : Table
+    mine = walkers.map { |index| all[index] }
+    sizes = mine.map { |walker| walker.tiles }
+    distance = Array(Int32).new(sizes.product, FAR)
+    home = 0
+    mine.each { |walker| home = home * walker.tiles + walker.shelter }
+    distance[home] = 0
+    edge = [home]
+    until edge.empty?
+      beyond = [] of Int32
+      edge.each do |code|
+        at = Array(Int32).new(mine.size, 0)
+        rest = code
+        mine.size.times do |nth|
+          index = mine.size - 1 - nth
+          at[index] = rest % sizes[index]
+          rest //= sizes[index]
+        end
+        STEPS.size.times do |step|
+          earlier = [0]
+          mine.each_with_index do |walker, index|
+            longer = [] of Int32
+            earlier.each do |part|
+              walker.before[step][at[index]].each { |tile| longer << part * sizes[index] + tile }
+            end
+            earlier = longer
+          end
+          earlier.each do |from|
+            next unless distance[from] == FAR
+            distance[from] = distance[code] + 1
+            beyond << from
+          end
+        end
+      end
+      edge = beyond
+    end
+    Table.new(walkers, sizes, distance)
+  end
+
+  # The distance for the robots of this table, given the tile of every robot in the region.
+  def from(at : Array(Int32)) : Int32
+    code = 0
+    walkers.each_with_index { |walker, index| code = code * sizes[index] + at[walker] }
+    distance[code]
+  end
+end
+
+# One group of robots and the map of the area they work in.
+pub class Region
+  getter map : DenseGrid(Char)
+  getter robots : Array(Tuple(Int32, Int32))
+  getter shelters : Array(Tuple(Int32, Int32))
+
+  def initialize(@map : DenseGrid(Char), @robots : Array(Tuple(Int32, Int32)), @shelters : Array(Tuple(Int32, Int32)))
+  end
+
+  # The regions of a puzzle input, which blank lines keep apart.
+  def self.parse_all(lines : Array(String)) : Array(Region)
+    regions = [] of Region
+    rows = [] of String
+    lines.each do |line|
+      if line.empty?
+        regions << parse(rows) unless rows.empty?
+        rows = [] of String
+      else
+        rows << line
+      end
+    end
+    regions << parse(rows) unless rows.empty?
+    regions
+  end
+
+  def self.parse(rows : Array(String)) : Region
+    map = DenseGrid(Char).new(rows.size, rows.first.size, '#')
+    robots = [] of Tuple(Int32, Int32)
+    shelters = [] of Tuple(Int32, Int32)
+    rows.each_with_index do |line, row|
+      col = 0
+      line.each_char do |char|
+        map[row, col] = char
+        robots << {row, col} if char == '@'
+        shelters << {row, col} if char == 'S'
+        col += 1
+      end
+    end
+    Region.new(map, robots, shelters)
+  end
+
+  # The fewest instructions that put every robot on a shelter of its own.
+  def fewest_instructions : Int64
+    total = 0_i64
+    routes.each { |route| total += route.size - 1 }
+    total
+  end
+
+  # The tiles each robot walks over, from where it starts to its shelter, when the instructions are as few as can be.
+  #
+  # Robots never cost each other a step. When one would have to pass another that is in its way, the two can swap shelters instead, and the
+  # steps add up to the same. So the answer is the cheapest way to hand out the shelters, each robot walking as if it were alone.
+  #
+  # `best[taken]` is the cheapest way to send the first robots, as many as there are shelters in *taken*, to exactly those shelters, and
+  # `last[taken]` is the shelter the last of them got.
+  def routes : Array(Array(Tuple(Int32, Int32)))
+    fields = robots.map { |robot| steps_from(robot) }
+    walks = fields.map { |steps| shelters.map { |shelter| steps[shelter[0], shelter[1]] } }
+    best = Array(Int32).new(1 << shelters.size, FAR)
+    last = Array(Int32).new(1 << shelters.size, -1)
+    best[0] = 0
+    fewest = FAR
+    cheapest = 0
+
+    (0...best.size).each do |taken|
+      next if best[taken] == FAR
+      robot = taken.popcount
+      if robot == robots.size
+        if best[taken] < fewest
+          fewest = best[taken]
+          cheapest = taken
+        end
+        next
+      end
+      shelters.size.times do |shelter|
+        next if taken & (1 << shelter) != 0 || walks[robot][shelter] == FAR
+        cost = best[taken] + walks[robot][shelter]
+        with_it = taken | (1 << shelter)
+        if cost < best[with_it]
+          best[with_it] = cost
+          last[with_it] = shelter
+        end
+      end
+    end
+    raise "not every robot can reach a shelter" if fewest == FAR
+
+    given = Array(Int32).new(robots.size, 0)
+    taken = cheapest
+    robots.size.times do |nth|
+      given[robots.size - 1 - nth] = last[taken]
+      taken ^= 1 << last[taken]
+    end
+    given.map_with_index { |shelter, robot| route_to(shelters[shelter], fields[robot]) }
+  end
+
+  # Part two: the fewest instructions, each one followed by every robot that can, that end with all the robots on a shelter at once.
+  #
+  # Every robot is walled in with one shelter, so robots never meet and a position is just the tile of each robot. There are far too many of
+  # those to visit them all (17 tiles each for 12 robots), so the search is steered by tables: the robots are split into small groups, and for a
+  # group alone the exact answer from every position fits in memory. The whole region needs at least as many instructions as its slowest group,
+  # and following the positions where that bound plus the instructions already sent is lowest reaches the answer without visiting most of the others.
+  def fewest_broadcasts : Int64
+    broadcast.size.to_i64
+  end
+
+  # The instructions of part two in the order they are sent, each an index into STEPS.
+  def broadcast : Array(Int32)
+    walkers = robots.map { |robot| walker_from(robot) }
+    tables = grouped(walkers).map { |group| Table.build(walkers, group) }
+
+    home = 0_i64
+    walkers.each { |walker| home = home * walker.tiles.to_i64 + walker.shelter }
+    sent = Hash(Int64, Int32).new
+    sent[0_i64] = 0
+    # How each position was reached: the position before it and the instruction between them.
+    via = Hash(Int64, Tuple(Int64, Int32)).new
+    queue = PriorityQueue(Int64, Int32).new
+    queue.push(0_i64, 0)
+
+    until queue.empty?
+      code, bound = queue.pop_entry.or_panic
+      so_far = sent[code]
+      if code == home
+        sequence = [] of Int32
+        until code == 0_i64
+          code, step = via[code]
+          sequence << step
+        end
+        return sequence.reversed
+      end
+      at = Array(Int32).new(walkers.size, 0)
+      rest = code
+      walkers.size.times do |nth|
+        index = walkers.size - 1 - nth
+        at[index] = (rest % walkers[index].tiles).to_i32
+        rest //= walkers[index].tiles
+      end
+      next if bound > so_far + still_needed(tables, at) # reached again with fewer instructions since it was queued
+
+      STEPS.size.times do |step|
+        moved = at.map_with_index { |tile, index| walkers[index].after[step][tile] }
+        after = 0_i64
+        moved.each_with_index { |tile, index| after = after * walkers[index].tiles.to_i64 + tile }
+        next if sent.fetch(after, FAR) <= so_far + 1
+        needed = still_needed(tables, moved)
+        next if needed == FAR
+        sent[after] = so_far + 1
+        via[after] = {code, step}
+        queue.push(after, so_far + 1 + needed)
+      end
+    end
+    raise "no broadcast brings every robot to a shelter"
+  end
+
+  # A bound on the instructions still to send: what the slowest group needs on its own.
+  private def still_needed(tables : Array(Table), at : Array(Int32)) : Int32
+    most = 0
+    tables.each do |table|
+      needs = table.from(at)
+      most = needs if needs > most
+    end
+    most
+  end
+
+  # Splits the robots, in order, into groups as large as a table can cover.
+  private def grouped(walkers : Array(Walker)) : Array(Array(Int32))
+    groups = [] of Array(Int32)
+    covered = 1_i64
+    walkers.each_with_index do |walker, index|
+      if groups.empty? || covered * walker.tiles > TABLE_LIMIT
+        groups << [index]
+        covered = walker.tiles.to_i64
+      else
+        groups.last << index
+        covered *= walker.tiles
+      end
+    end
+    groups
+  end
+
+  # The robot starting at *start* as a walker: the tiles it can get to, and where the four instructions take it from each.
+  private def walker_from(start : Tuple(Int32, Int32)) : Walker
+    number = DenseGrid(Int32).new(map.rows, map.cols, -1)
+    number[start[0], start[1]] = 0
+    reached = [start]
+    visited = 0
+    while visited < reached.size
+      row, col = reached[visited]
+      visited += 1
+      STEPS.each do |step|
+        near = {row + step[0], col + step[1]}
+        next if map[near[0], near[1]] == '#' || number[near[0], near[1]] != -1
+        number[near[0], near[1]] = reached.size
+        reached << near
+      end
+    end
+
+    homes = reached.select { |tile| map[tile[0], tile[1]] == 'S' }
+    alone = reached.count { |tile| map[tile[0], tile[1]] == '@' } == 1
+    raise "broadcast needs every robot walled in alone with one shelter" unless alone && homes.size == 1
+
+    after = STEPS.map do |step|
+      reached.map do |tile|
+        target = number[tile[0] + step[0], tile[1] + step[1]]
+        target == -1 ? number[tile[0], tile[1]] : target
+      end
+    end
+    Walker.new(number[homes.first[0], homes.first[1]], after)
+  end
+
+  # The length of the shortest walk from *start* to every tile, FAR for one it cannot reach.
+  private def steps_from(start : Tuple(Int32, Int32)) : DenseGrid(Int32)
+    steps = DenseGrid(Int32).new(map.rows, map.cols, FAR)
+    steps[start[0], start[1]] = 0
+    edge = [start]
+    until edge.empty?
+      beyond = [] of Tuple(Int32, Int32)
+      edge.each do |row, col|
+        STEPS.each do |step|
+          near = {row + step[0], col + step[1]}
+          next unless map.in_bounds?(near[0], near[1])
+          next if map[near[0], near[1]] == '#' || steps[near[0], near[1]] != FAR
+          steps[near[0], near[1]] = steps[row, col] + 1
+          beyond << near
+        end
+      end
+      edge = beyond
+    end
+    steps
+  end
+
+  # A shortest walk to *tile*, found by going back from it to where the *steps* were counted from, a tile that is one step closer at a time.
+  private def route_to(tile : Tuple(Int32, Int32), steps : DenseGrid(Int32)) : Array(Tuple(Int32, Int32))
+    route = [tile]
+    until steps[tile[0], tile[1]] == 0
+      closer = tile
+      STEPS.each do |step|
+        near = {tile[0] + step[0], tile[1] + step[1]}
+        closer = near if map.in_bounds?(near[0], near[1]) && steps[near[0], near[1]] == steps[tile[0], tile[1]] - 1
+      end
+      tile = closer
+      route << tile
+    end
+    route.reversed
+  end
+end

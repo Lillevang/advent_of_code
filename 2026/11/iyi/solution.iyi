@@ -1,0 +1,20 @@
+import logistics::{Instruction, ITEM, locate, locations}
+
+def part_one(lines : Array(String)) : Int64
+  locate(Instruction.parse_all(lines), ITEM)
+end
+
+def part_two(lines : Array(String)) : Int64
+  locations(Instruction.parse_all(lines), ITEM)
+end
+
+# iyi run solution.iyi                  both parts on ./input
+# iyi run solution.iyi -- 1             part one only
+# iyi run solution.iyi -- input_small   another file, with or without a part
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" }
+lines = File.read(paths.first? || "input").lines
+which = parts.first? || "both"
+
+puts part_one(lines) unless which == "2"
+puts part_two(lines) unless which == "1"

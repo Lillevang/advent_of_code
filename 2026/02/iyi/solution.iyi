@@ -1,0 +1,62 @@
+import std/text
+import github.com/lillevang/collections-iyi/counter::{Counter}
+
+COLORS = "roygbv"
+
+def color_index(instruction : Char) : Int32
+  COLORS.index(instruction) || raise "unknown color: #{instruction}"
+end
+
+# Distance from a waypoint of color *from* to the next one of color *to*, the same color means a full lap of 6.
+def distance(from : Char, to : Char) : Int64
+  # `%` keeps the sign of its left side, so a lap is added before it.
+  forward = (color_index(to) - color_index(from) + COLORS.size) % COLORS.size
+  (forward == 0 ? COLORS.size : forward).to_i64
+end
+
+def instructions(input : String) : Array(Char)
+  input.chars.reject { |char| char.whitespace? }
+end
+
+# Total distance travelled when following the program, starting on red.
+def part_one(input : String) : Int64
+  position = 'r'
+  total = 0_i64
+  instructions(input).each do |target|
+    total += distance(position, target)
+    position = target
+  end
+  total
+end
+
+# Total distance when the program is rearranged greedily: at every step the robot takes whichever remaining instruction moves it the furthest.
+def part_two(input : String) : Int64
+  remaining = Counter(Char).new(instructions(input))
+  position = 'r'
+  total = 0_i64
+  until remaining.empty?
+    # Each color is a different distance away, so the best choice is unique.
+    target = position
+    furthest = 0_i64
+    remaining.keys.each do |color|
+      next unless distance(position, color) > furthest
+      furthest = distance(position, color)
+      target = color
+    end
+    total += furthest
+    remaining.delete(target) if remaining.increment(target, -1_i64) == 0
+    position = target
+  end
+  total
+end
+
+# iyi run solution.iyi                  both parts on ./input
+# iyi run solution.iyi -- 1             part one only
+# iyi run solution.iyi -- input_small   another file, with or without a part
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" }
+input = File.read(paths.first? || "input")
+which = parts.first? || "both"
+
+puts part_one(input) unless which == "2"
+puts part_two(input) unless which == "1"

@@ -1,0 +1,137 @@
+module logistics
+
+import std/text
+
+# The item number of the hard copy of pi.
+pub ITEM = 2026_i64
+
+# One line of the logistics software. `acc = acc + X` when `add`, otherwise
+# `acc = X - acc`. `guard` is '<', '>' or ' ' for an unconditional line.
+pub struct Instruction
+  getter add : Bool
+  getter value : Int64
+  getter guard : Char
+  getter limit : Int64
+
+  def initialize(@add : Bool, @value : Int64, @guard : Char, @limit : Int64)
+  end
+
+  def self.parse(line : String) : Instruction
+    words = line.split(' ')
+    add = words[3] == "+"
+    value = (add ? words[4] : words[2]).to_i64
+    if words.size > 5
+      Instruction.new(add, value, words[7][0], words[8].to_i64)
+    else
+      Instruction.new(add, value, ' ', 0_i64)
+    end
+  end
+
+  def self.parse_all(lines : Array(String)) : Array(Instruction)
+    lines.reject { |line| line.empty? }.map { |line| Instruction.parse(line) }
+  end
+
+  def runs?(acc : Int64) : Bool
+    return acc < limit if guard == '<'
+    return acc > limit if guard == '>'
+    true
+  end
+
+  # What the line turns a value it runs on into.
+  def image(acc : Int64) : Int64
+    add ? acc + value : value - acc
+  end
+
+  def apply(acc : Int64) : Int64
+    runs?(acc) ? image(acc) : acc
+  end
+
+  # Cuts the values *low* to *high* at the guard: `{low, high}` of the part the line leaves alone, then of the part it runs on. A part with nothing in it
+  # has its low above its high.
+  def cut(low : Int64, high : Int64) : Tuple(Int64, Int64, Int64, Int64)
+    if guard == '<'
+      {low < limit ? limit : low, high, low, high < limit ? high : limit - 1}
+    elsif guard == '>'
+      {low, high > limit ? limit : high, low > limit ? low : limit + 1, high}
+    else
+      {low, low - 1, low, high}
+    end
+  end
+
+  # The line as it is written in the software.
+  def text : String
+    line = add ? "acc = acc + #{value}" : "acc = #{value} - acc"
+    guard == ' ' ? line : "#{line} if acc #{guard} #{limit}"
+  end
+end
+
+# A run of accumulator values, `low` to `high`, that each have `count` starting values leading to them.
+pub struct Segment
+  getter low : Int64
+  getter high : Int64
+  getter count : Int64
+
+  def initialize(@low : Int64, @high : Int64, @count : Int64)
+  end
+end
+
+def magnitude(value : Int64) : Int64
+  value < 0 ? 0_i64 - value : value
+end
+
+# No start further from zero than this can end on the item: every line moves the accumulator by at most its own number, so a start that far out stays far out.
+pub def reach(program : Array(Instruction)) : Int64
+  bound = magnitude(ITEM) + 1
+  program.each { |instruction| bound += magnitude(instruction.value) + magnitude(instruction.limit) }
+  bound
+end
+
+# Every location once, before the software has run.
+pub def everywhere(program : Array(Instruction)) : Array(Segment)
+  bound = reach(program)
+  [Segment.new(0_i64 - bound, bound, 1_i64)]
+end
+
+# Runs one instruction on every value at once. Each segment is cut at the guard; the part the line runs on is shifted or mirrored, the rest stays, and where the
+# two land on the same values their counts add up.
+pub def advance(segments : Array(Segment), instruction : Instruction) : Array(Segment)
+  change = Hash(Int64, Int64).new
+  segments.each do |segment|
+    stay_low, stay_high, low, high = instruction.cut(segment.low, segment.high)
+    if stay_low <= stay_high
+      change[stay_low] = change.fetch(stay_low, 0_i64) + segment.count
+      change[stay_high + 1] = change.fetch(stay_high + 1, 0_i64) - segment.count
+    end
+    if low <= high
+      from = instruction.add ? instruction.image(low) : instruction.image(high)
+      to = instruction.add ? instruction.image(high) : instruction.image(low)
+      change[from] = change.fetch(from, 0_i64) + segment.count
+      change[to + 1] = change.fetch(to + 1, 0_i64) - segment.count
+    end
+  end
+
+  edges = change.keys.sorted
+  merged = [] of Segment
+  count = 0_i64
+  edges.each_with_index do |edge, index|
+    count += change[edge]
+    merged << Segment.new(edge, edges[index + 1] - 1, count) if count > 0
+  end
+  merged
+end
+
+# The location the software reports for an item, read the way part one does.
+pub def locate(program : Array(Instruction), item : Int64) : Int64
+  acc = item
+  program.each { |instruction| acc = instruction.apply(acc) }
+  acc
+end
+
+# How many locations hold the item: starts with every location once and counts how many end up on it.
+pub def locations(program : Array(Instruction), item : Int64) : Int64
+  segments = everywhere(program)
+  program.each { |instruction| segments = advance(segments, instruction) }
+  total = 0_i64
+  segments.each { |segment| total += segment.count if segment.low <= item && item <= segment.high }
+  total
+end

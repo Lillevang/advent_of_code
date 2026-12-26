@@ -1,0 +1,32 @@
+import harvest::{Region}
+
+def part_one(lines : Array(String)) : Int64
+  product = 1_i64
+  Region.parse_all(lines).each { |region| product *= region.fewest_instructions }
+  product
+end
+
+def part_two(lines : Array(String)) : Int64
+  product = 1_i64
+  Region.parse_all(lines).each { |region| product *= region.fewest_broadcasts }
+  product
+end
+
+# iyi run solution.iyi                  both parts on ./input
+# iyi run solution.iyi -- 1             part one only
+# iyi run solution.iyi -- input_small   another file, with or without a part
+# iyi run solution.iyi -- show          the fewest instructions of each region as well
+show = Program.args.includes?("show")
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" || arg == "show" }
+lines = File.read(paths.first? || "input").lines
+which = parts.first? || "both"
+
+unless which == "2"
+  Region.parse_all(lines).each { |region| puts region.fewest_instructions } if show
+  puts part_one(lines)
+end
+unless which == "1"
+  Region.parse_all(lines).each { |region| puts region.fewest_broadcasts } if show
+  puts part_two(lines)
+end

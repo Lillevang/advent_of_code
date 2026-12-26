@@ -1,0 +1,73 @@
+import std/text
+import github.com/lillevang/collections-iyi/grid/dense_grid::{DenseGrid}
+
+# Can manage multiple grids separated by a blank line - used for testing
+def forests(input : String) : Array(DenseGrid(Bool))
+  maps = [] of Array(String)
+  rows = [] of String
+  input.lines.map { |line| line.strip }.each do |line|
+    if line.empty?
+      maps << rows unless rows.empty?
+      rows = [] of String
+    else
+      rows << line
+    end
+  end
+  maps << rows unless rows.empty?
+
+  maps.map do |rows|
+    widest = 0
+    rows.each { |line| widest = line.size if line.size > widest }
+    forest = DenseGrid(Bool).new(rows.size, widest, false)
+    rows.each_with_index do |line, row|
+      line.chars.each_with_index { |char, col| forest[row, col] = true if char == '#' }
+    end
+    forest
+  end
+end
+
+def tree?(forest : DenseGrid(Bool), row : Int32, col : Int32) : Bool
+  forest.in_bounds?(row, col) && forest[row, col]
+end
+
+# Number of squares with a tree on each of the four corners.
+#
+# Every ordered pair of trees is a candidate edge; turning that edge a quarter turn gives the only place the other
+# two corners can be. Grid-aligned squares are found once, from their top edge read left to right. With rotation
+# allowed every square is found from each of its four edges, hence the division.
+def count_squares(forest : DenseGrid(Bool), any_rotation : Bool) : Int64
+  trees = [] of Tuple(Int32, Int32)
+  forest.each_with_coords { |tree, row, col| trees << {row, col} if tree }
+
+  found = 0_i64
+  trees.each do |row, col|
+    trees.each do |other_row, other_col|
+      down = other_row - row
+      right = other_col - col
+      next if down == 0 && right == 0
+      next unless any_rotation || (down == 0 && right > 0)
+      found += 1 if tree?(forest, row + right, col - down) && tree?(forest, other_row + right, other_col - down)
+    end
+  end
+  any_rotation ? found // 4 : found
+end
+
+def part_one(input : String) : Array(Int64)
+  forests(input).map { |forest| count_squares(forest, false) }
+end
+
+def part_two(input : String) : Array(Int64)
+  forests(input).map { |forest| count_squares(forest, true) }
+end
+
+# iyi run solution.iyi                    both parts on ./input
+# iyi run solution.iyi -- 1               part one only
+# iyi run solution.iyi -- input_small_5   another file, with or without a part
+parts = Program.args.select { |arg| arg == "1" || arg == "2" }
+paths = Program.args.reject { |arg| arg == "1" || arg == "2" }
+input = File.read(paths.first? || "input")
+which = parts.first? || "both"
+
+# One count per map, so the multi-map example files print several numbers on a line.
+puts part_one(input).join(" ") unless which == "2"
+puts part_two(input).join(" ") unless which == "1"

@@ -1,0 +1,18 @@
+import workshop::{Room, EXPANSIONS, fewest_steps}
+
+def part_one(lines : Array(String)) : Int64
+  fewest_steps(Room.parse_all(lines), EXPANSIONS)
+end
+
+# iyi run solution.iyi                  the answer for ./input
+# iyi run solution.iyi -- input_small   another file
+# iyi run solution.iyi -- 0             another number of expansions (0 gives the example's 40)
+counts = Program.args.select { |arg| arg.to_i? != nil }
+paths = Program.args.reject { |arg| arg.to_i? != nil }
+lines = File.read(paths.first? || "input").lines
+
+if counts.empty?
+  puts part_one(lines)
+else
+  puts fewest_steps(Room.parse_all(lines), counts.first.to_i)
+end

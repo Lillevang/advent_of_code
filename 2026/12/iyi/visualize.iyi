@@ -1,0 +1,282 @@
+# Renders day12_pt1.gif.
+#
+#     iyi run visualize.iyi                  ./input
+#     iyi run visualize.iyi -- input_small   another file
+import std/float
+import std/int
+import std/math::{Math}
+import std/text
+import workshop::{Room, Block, Port, Leg, ENTRANCE, EXPANSIONS, UP, DOWN, LEFT, deployments}
+import github.com/lillevang/vivant-iyi/canvas::{Canvas}
+import github.com/lillevang/vivant-iyi/ease::{ease, zoom, phase}
+import github.com/lillevang/vivant-iyi/timeline::{Timeline, Frame}
+import github.com/lillevang/vivant-iyi/renderer::{render}
+
+BACKGROUND = "#111318"
+FLOOR      = "#1b1f27"
+WALL       = "#39404d"
+TEXT       = "#e6e8eb"
+MUTED      = "#7b818a"
+DONE       = "#3dd68c"
+WAYS       = "#3e7fb8"
+ROUTE      = "#ffc53d"
+
+WIDTH  = 800
+HEIGHT = 450
+MARGIN = 30.0
+
+# The square the map is drawn in.
+SIDE     = 350.0
+MAP_LEFT = WIDTH - MARGIN - SIDE
+MAP_TOP  = 76.0
+
+# How much of a step the camera spends moving; the rest it rests.
+MOVE = 0.75
+
+def grouped(value : Int64) : String
+  digits = value.to_s
+  text = ""
+  digits.size.times do |nth|
+    text += "," if nth > 0 && (digits.size - nth) % 3 == 0
+    text += digits[nth, 1]
+  end
+  text
+end
+
+# Where an opening of the block at (*row*, *column*) sits, in blocks.
+def spot(port : Port, size : Int64, row : Int32, column : Int32) : Tuple(Float64, Float64)
+  along = (port.offset.to_f + 0.5) / size.to_f
+  return {column + along, row.to_f} if port.side == UP
+  return {column + along, row + 1.0} if port.side == DOWN
+  return {column.to_f, row + along} if port.side == LEFT
+  {column + 1.0, row + along}
+end
+
+# One room on the way down from the whole workshop to a single mundane room:
+# the room, the openings the route uses, and how it looks filled with the
+# rooms one depth below. Lines are {x1, y1, x2, y2} in blocks.
+class Depth
+  getter name : Char
+  getter steps : Int64
+  getter cells : Int64
+  getter across : Int32
+  getter legs : Array(Leg)
+  # Every way through every block inside, as lines from its openings to its middle.
+  getter ways : Array(Tuple(Float64, Float64, Float64, Float64))
+  getter route : Array(Tuple(Float64, Float64, Float64, Float64))
+  # The same two for the block the picture zooms out of, which is drawn apart.
+  getter focus_ways : Array(Tuple(Float64, Float64, Float64, Float64))
+  getter focus_route : Array(Tuple(Float64, Float64, Float64, Float64))
+
+  def initialize(@name : Char, @steps : Int64, @cells : Int64, inside : Array(Array(Block)), @legs : Array(Leg))
+    @across = inside.size
+    @ways = [] of Tuple(Float64, Float64, Float64, Float64)
+    @route = [] of Tuple(Float64, Float64, Float64, Float64)
+    @focus_ways = [] of Tuple(Float64, Float64, Float64, Float64)
+    @focus_route = [] of Tuple(Float64, Float64, Float64, Float64)
+
+    inside.each_with_index do |blocks, row|
+      blocks.each_with_index do |block, column|
+        block.ports.each do |port|
+          x, y = spot(port, block.size, row, column)
+          (focus?(row, column) ? @focus_ways : @ways) << {x, y, column + 0.5, row + 0.5}
+        end
+      end
+    end
+    @legs.each do |leg|
+      block = inside[leg.row][leg.column]
+      [leg.enter, leg.leave].each do |opening|
+        x, y = spot(block.ports[opening], block.size, leg.row, leg.column)
+        (focus?(leg.row, leg.column) ? @focus_route : @route) << {x, y, leg.column + 0.5, leg.row + 0.5}
+      end
+    end
+  end
+
+  # The block the route enters first.
+  def focus?(row : Int32, column : Int32) : Bool
+    row == @legs[0].row && column == @legs[0].column
+  end
+
+  # The room as a map of the blocks inside it. *thick* is a line's width in
+  # blocks; *focus* is how much of the first block's own lines to show.
+  def draw(canvas : Canvas, thick : Float64, opacity : Float64, focus : Float64) : Nil
+    canvas.rect(0, 0, @across, @across, fill: FLOOR, opacity: opacity)
+    grid = [] of Tuple(Float64, Float64, Float64, Float64)
+    (@across + 1).times do |line|
+      grid << {line.to_f, 0.0, line.to_f, @across.to_f}
+      grid << {0.0, line.to_f, @across.to_f, line.to_f}
+    end
+    canvas.lines(grid, stroke: BACKGROUND, stroke_width: thick * 0.5, opacity: opacity)
+    canvas.lines(@ways, stroke: WAYS, stroke_width: thick, opacity: opacity)
+    canvas.lines(@route, stroke: ROUTE, stroke_width: thick * 1.6, opacity: opacity)
+    if focus > 0
+      canvas.lines(@focus_ways, stroke: WAYS, stroke_width: thick, opacity: opacity * focus)
+      canvas.lines(@focus_route, stroke: ROUTE, stroke_width: thick * 1.6, opacity: opacity * focus)
+    end
+  end
+end
+
+# The route from the front door to the receiving department, shown from the
+# inside out: one mundane room first, then the room it is a part of, and so
+# on until the room is the whole workshop.
+class Outward
+  getter timeline : Timeline
+
+  @floor : Array(String)
+  @walk : Array(Tuple(Int32, Int32))
+  # @depths[0] is filled with mundane rooms; the last one is the workshop.
+  @depths : Array(Depth)
+  @first_steps : Int64
+
+  def initialize(rooms : Array(Room))
+    named = Hash(Char, Room).new
+    rooms.each { |room| named[room.name] = room }
+    levels = deployments(rooms, EXPANSIONS + 1)
+
+    # The cheapest pair of openings on the workshop's left and right walls.
+    whole = levels.last[ENTRANCE]
+    enter = whole.ports[0]
+    leave = whole.ports[0]
+    best = -1_i64
+    whole.ports.each_with_index do |from, a|
+      whole.ports.each_with_index do |to, b|
+        next unless from.side == LEFT && to.side == LEFT + 1 && whole.steps[a][b] >= 0
+        next if best >= 0 && whole.steps[a][b] >= best
+        best = whole.steps[a][b]
+        enter = from
+        leave = to
+      end
+    end
+    raise "no way through the workshop" if best < 0
+
+    # Down the route's first block at every depth, to the room at the front door.
+    name = ENTRANCE
+    @depths = [] of Depth
+    (levels.size - 1).times do |nth|
+      level = levels.size - 1 - nth
+      block = levels[level][name]
+      steps = block.steps[block.index(enter.side, enter.offset)][block.index(leave.side, leave.offset)]
+      filling = named[name].filling(levels[level - 1])
+      legs = filling.route(enter, leave)
+      @depths << Depth.new(name, steps, block.size, filling.inside, legs)
+
+      first = legs[0]
+      inner = filling.inside[first.row][first.column]
+      name = named[name].layout[first.row][first.column]
+      enter = inner.ports[first.enter]
+      leave = inner.ports[first.leave]
+    end
+    @depths = @depths.reversed
+
+    @floor = named[name].floor
+    @walk = named[name].walk(enter, leave)
+    @first_steps = (@walk.size - 1).to_i64
+
+    durations = [3.5]
+    @depths.size.times { |nth| durations << (nth < 2 ? 3.2 : 2.2) }
+    @timeline = Timeline.new(durations, lead_in: 1.5, hold: 4.5)
+  end
+
+  # The mundane room: its walls, and *share* of the walk through it.
+  def draw_floor(canvas : Canvas, thick : Float64, opacity : Float64, share : Float64) : Nil
+    width = @floor.size
+    canvas.rect(0, 0, width, width, fill: FLOOR, opacity: opacity)
+    @floor.each_with_index do |line, row|
+      # One rectangle for each run of wall.
+      from = -1
+      (width + 1).times do |column|
+        wall = column < width && line[column] == '#'
+        from = column if wall && from < 0
+        if !wall && from >= 0
+          canvas.rect(from, row, column - from, 1, fill: WALL, opacity: opacity)
+          from = -1
+        end
+      end
+    end
+
+    walked = share * (@walk.size - 1)
+    lines = [] of Tuple(Float64, Float64, Float64, Float64)
+    (@walk.size - 1).times do |leg|
+      part = Math.min(1.0, walked - leg)
+      break if part <= 0
+      row, column = @walk[leg]
+      to_row, to_column = @walk[leg + 1]
+      lines << {column + 0.5, row + 0.5, column + 0.5 + (to_column - column) * part, row + 0.5 + (to_row - row) * part}
+    end
+    canvas.lines(lines, stroke: ROUTE, stroke_width: thick * 1.6, opacity: opacity)
+  end
+
+  def draw(frame : Frame) : Canvas
+    canvas = Canvas.new(WIDTH, HEIGHT, background: BACKGROUND)
+    finished = frame.step == @depths.size && frame.progress >= 1.0
+    width = @floor.size
+
+    if frame.step == 0
+      canvas.viewport(MAP_LEFT, MAP_TOP, SIDE, SIDE, view: {0, 0, width, width}) do
+        draw_floor(canvas, 2.4 * width / SIDE, 1.0, ease(phase(frame.progress, 0.0, MOVE)))
+      end
+    else
+      depth = @depths[frame.step - 1]
+      first = depth.legs[0]
+      moved = ease(phase(frame.progress, 0.0, MOVE))
+      view = zoom({first.column, first.row, 1, 1}, {0, 0, depth.across, depth.across}, moved)
+      thick = 2.4 * view[2] / SIDE
+      # What the block was drawn as before gives way to how it looks from outside.
+      detail = 1.0 - phase(moved, 0.35, 0.8)
+      canvas.viewport(MAP_LEFT, MAP_TOP, SIDE, SIDE, view: view) do
+        depth.draw(canvas, thick, 1.0, 1.0 - detail)
+        if detail > 0
+          if frame.step == 1
+            canvas.viewport(first.column, first.row, 1, 1, view: {0, 0, width, width}) do
+              draw_floor(canvas, thick * width, detail, 1.0)
+            end
+          else
+            inner = @depths[frame.step - 2]
+            canvas.viewport(first.column, first.row, 1, 1, view: {0, 0, inner.across, inner.across}) do
+              inner.draw(canvas, thick * inner.across, detail, 1.0)
+            end
+          end
+        end
+      end
+    end
+
+    # How many rooms have been seen whole so far, the mundane one included.
+    seen = frame.step + (frame.progress >= MOVE ? 1 : 0)
+    across = @depths[0].across
+
+    canvas.text(MARGIN, 36, "From outside, a room is only its doors and the steps between them", size: 15, fill: MUTED)
+    line = if finished
+             "the whole workshop, from the front door to receiving"
+           elsif frame.step == 0
+             "the room at the front door, in mundane mode"
+           elsif frame.step == @depths.size
+             "and that one is one of the #{across} x #{across} in room #{ENTRANCE}: the workshop"
+           elsif frame.step == 1
+             "it is one of the #{across} x #{across} rooms that fill a larger room"
+           else
+             "which is one of the #{across} x #{across} that fill a larger one still"
+           end
+    canvas.text(MARGIN, 60, line, size: 15, fill: TEXT)
+
+    canvas.text(165, 100, "cells wide", size: 12, fill: MUTED, anchor: "end")
+    canvas.text(350, 100, "fewest steps through", size: 12, fill: MUTED, anchor: "end")
+    seen.times do |row|
+      cells = row == 0 ? width.to_i64 : @depths[row - 1].cells
+      steps = row == 0 ? @first_steps : @depths[row - 1].steps
+      fill = row < seen - 1 ? MUTED : (finished ? DONE : ROUTE)
+      canvas.text(165, 124 + row * 25, grouped(cells), size: 13, fill: fill, anchor: "end")
+      canvas.text(350, 124 + row * 25, grouped(steps), size: 13, fill: fill, anchor: "end")
+    end
+
+    if seen > 0
+      steps = seen == 1 ? @first_steps : @depths[seen - 2].steps
+      canvas.text(MARGIN, 432, "#{grouped(steps)} steps", size: 24, fill: finished ? DONE : ROUTE, weight: "bold")
+    end
+    canvas
+  end
+end
+
+path = Program.args.first? || "input"
+outward = Outward.new(Room.parse_all(File.read(path).lines))
+render("day12_pt1.gif", outward.timeline, fps: 20) { |frame| outward.draw(frame) }.or_panic
+puts "wrote day12_pt1.gif"
